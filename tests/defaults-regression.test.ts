@@ -15,7 +15,7 @@ describe( 'Default tags with optionality', () =>
             ` );
 
             expect( compiled ).toContain( 'v = 8080' );
-            expect( compiled ).not.toContain( 'validators.optional(' );
+            expect( compiled ).not.toContain( '__tc_vOptional(' );
             expect( compiled ).toMatch( /\["port", true, __val_[0-9a-f]+, true\]/ );
         });
 
@@ -27,7 +27,7 @@ describe( 'Default tags with optionality', () =>
             ` );
 
             expect( compiled ).toContain( 'v = 5' );
-            expect( compiled ).not.toContain( 'validators.optional(' );
+            expect( compiled ).not.toContain( '__tc_vOptional(' );
             expect( compiled ).toMatch( /\["retries", false, __val_[0-9a-f]+, true\]/ );
         });
 
@@ -40,7 +40,7 @@ describe( 'Default tags with optionality', () =>
 
             expect( compiled ).toContain( 'v = false' );
             // The undefined arm must not remain — it would win the union before Default runs.
-            expect( compiled ).not.toMatch( /validators\.union\([^)]*validators\.undefined/ );
+            expect( compiled ).not.toMatch( /__tc_vUnion\([^)]*__tc_vUndefined/ );
         });
 
         it( 'should still emit optional for a plain T | undefined', () =>
@@ -50,7 +50,7 @@ describe( 'Default tags with optionality', () =>
                 const res = validate<{ port?: number }>({});
             ` );
 
-            expect( compiled ).toContain( 'validators.optional(' );
+            expect( compiled ).toContain( '__tc_vOptional(' );
             expect( compiled ).not.toContain( ', true]' );
         });
 
@@ -79,11 +79,11 @@ describe( 'Default tags with optionality', () =>
             ` );
 
             expect( compiled ).toContain( 'v = 1000' );
-            expect( compiled ).toContain( 'validators.minimum(v, path, ctx, 0)' );
+            expect( compiled ).toContain( '__tc_vMinimum(v, path, ctx, 0)' );
             expect( compiled ).toContain( 'v = 10' );
-            expect( compiled ).toContain( 'validators.minimum(v, path, ctx, 1)' );
-            expect( compiled ).toContain( 'validators.maximum(v, path, ctx, 99)' );
-            expect( compiled ).not.toContain( 'validators.optional(' );
+            expect( compiled ).toContain( '__tc_vMinimum(v, path, ctx, 1)' );
+            expect( compiled ).toContain( '__tc_vMaximum(v, path, ctx, 99)' );
+            expect( compiled ).not.toContain( '__tc_vOptional(' );
         });
 
         it( 'should emit nested object Defaults', () =>

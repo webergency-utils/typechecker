@@ -168,7 +168,7 @@ graph TD
 1. **Build-Time Transformation**: The compiler transformer intercepts typed helper calls (`validate`, `is`, `assert`, `assertGuard`, `validator`, `jsonSchema`, `standardSchema`, `parse`, `parser`, `safeParse`, `stringify`, `serializer`, `safeSerialize`, `clone`, `cloner`, `prune`, `pruner`, `random`, `randomGenerator`). Schema helpers (`validateSchema`, `isSchema`, `assertSchema`, `assertGuardSchema`, `compileSchema`, `getOrCompileSchema`) are plain runtime APIs and do not require transformation.
 2. **Type Extraction & Analysis**: It parses the target TS type structure via a cached `TypeNode` IR, extracting intersection constraints, formats, transforms, access modifiers (`ReadOnly`, `WriteOnly`, `Secret`), and defaults recursively.
 3. **File-local validators & Zero-Allocation Fast-Path Guards**: The transformer generates highly optimized JavaScript validator, parser, serializer, cloner, pruner, and arbitrary generator functions for each resolved type shape, names them with a structural hash (`__is_<hash>` / `__val_<hash>` / `__schema_<hash>` / `__parse_<hash>` / `__ser_<hash>` / `__clone_<hash>` / `__prune_<hash>` / `__rand_<hash>`), and hoists them in the same file. Optionless `is<T>(x)` and default/strict `validator<T>().is(x)` calls compile to zero-allocation boolean `__is_<hash>` guards whenever `T` has no in-place mutations (`tag.Default` or `transform.*`).
-4. **Domain-Scoped Subpath Imports & Tree-Shaking**: Hoisted code imports only the exact runtime subpath domains actually referenced in the file (`@webergency-utils/typechecker/runtime/validators`, `/runtime/parse`, `/runtime/serialize`, `/runtime/clone`, `/runtime/random`), and emits **zero** runtime imports when pure inline guards (`is<string[]>(x)`, `clone<{ id: number }>(x)`) need no runtime helpers. The runtime JSON Schema compiler lives in a dedicated subpath (`@webergency-utils/typechecker/runtime/schema-compiler`), keeping the root entrypoint ~3.2 KB.
+4. **Direct Named Subpath Imports & Tree-Shaking**: Hoisted code emits direct named imports of only the exact functions used from the narrowest runtime subpath (`@webergency-utils/typechecker/runtime/validators`, `/runtime/formats`, `/runtime/sources`, `/runtime/deep-equal`, `/runtime/regex`, `/runtime/parse`, `/runtime/serialize`, `/runtime/clone`, `/runtime/random`), drops the compile-time root `@webergency-utils/typechecker` import once macros are rewritten, and emits **zero** runtime imports when pure inline guards (`is<string[]>(x)`, `clone<{ id: number }>(x)`) need no helpers. The root entrypoint (`@webergency-utils/typechecker`) contains only AOT macro stubs and TypeScript types/tags (~2 KB, zero eager runtime imports), while runtime utilities live under dedicated `/runtime/*` subpaths.
 
 ### External dependencies
 
@@ -199,7 +199,7 @@ type BadRange = number & constraint.Minimum<20> & constraint.Maximum<5>;
 
 ## Glossary
 
-- [`validate`](src/index.ts) / [`validateAsync`](src/index.ts): Validates a value against a type (sync AOT macro or async helper supporting async `constraint.Custom` predicates), returning a structured result with errors.
+- [`validate`](src/index.ts) / [`validateAsync`](src/runtime/validators.ts): Validates a value against a type (sync AOT macro at root, or async runtime helper from `@webergency-utils/typechecker/runtime/validators` / `/runtime`).
 - [`is`](src/index.ts): A type guard for `T`. Always mutates in place; `from` may coerce nested fields. Root replacement fails the guard.
 - [`assert`](src/index.ts): Validates a value and returns it, throwing a validation error on failure (supports `from` coercion).
 - [`assertGuard`](src/index.ts): Asserts a value is `T`. Always mutates in place; `from` may coerce nested fields. Root replacement throws.
@@ -208,7 +208,7 @@ type BadRange = number & constraint.Minimum<20> & constraint.Maximum<5>;
 - [`serializer`](src/index.ts): AOT macro that compiles a reusable `CompiledSerializer<SerializeInput<T>>` callable with `.stringify()`, `.safe()`, and `.safeSerialize()` for JSON or query strings. Default `transform` / `replacer` are closed over at create time and can be overridden per call.
 - [`stringify`](src/index.ts): AOT macro that structurally checks and serializes a value of type `SerializeInput<T>` (omitting `tag.WriteOnly` and `tag.Secret` properties). `transform` / `replacer` are per-call.
 - [`safeSerialize`](src/index.ts): AOT macro that structurally checks and serializes a value without throwing, returning `SafeSerializeResult` (`{ success: true, data: string }` or `{ success: false, error: SerializationError }`).
-- [`parse`](src/index.ts) / [`parseAsync`](src/index.ts): Parses wire inputs (`from: 'json' | 'query' | 'string' | 'formData' | 'headers'`) into `ParseOutput<T>` (sync AOT macro or async helper supporting async `constraint.Custom` predicates). Optional `reviver`, `transform`, and compile-time `propertyCasing`.
+- [`parse`](src/index.ts) / [`parseAsync`](src/runtime/parse-runtime.ts): Parses wire inputs (`from: 'json' | 'query' | 'string' | 'formData' | 'headers'`) into `ParseOutput<T>` (sync AOT macro at root, or async runtime helper from `@webergency-utils/typechecker/runtime/parse` / `/runtime`). Optional `reviver`, `transform`, and compile-time `propertyCasing`.
 - [`parser`](src/index.ts): AOT macro that compiles a reusable `CompiledParser<ParseOutput<T>, Input>` callable with `.parse()`, `.safe()`, `.safeParse()`, and `['~standard']` (Standard Schema v1). Default `reviver` / `transform` are closed over at create time and can be overridden per call.
 - [`safeParse`](src/index.ts): AOT macro that parses and validates wire inputs without throwing, returning `SafeParseResult<ParseOutput<T>>` (`{ success: true, data }` or `{ success: false, error: ParseError }`).
 - [`clone`](src/index.ts) / [`cloner`](src/index.ts): AOT deep-cloner macros that allocate fresh containers/exotics for `T` while omitting undeclared excess object keys.
@@ -218,16 +218,16 @@ type BadRange = number & constraint.Minimum<20> & constraint.Maximum<5>;
 - [`JsonReviver`](src/runtime/transform.ts) / [`JsonReplacer`](src/runtime/transform.ts): `JSON.parse` / `JSON.stringify` callbacks. Reviver also walks decoded query, `FormData`, and header objects. Replacer is JSON stringify only.
 - [`tag`](src/runtime/tags/tag.ts): Named metadata (`tag<'html'>`) peeled into `ctx.tags` and JSON Schema `x-tags`; `tag.Default` fills missing properties; `tag.ReadOnly`, `tag.WriteOnly`, and `tag.Secret` control directional wire visibility and secret redaction.
 - [`jsonSchema`](src/index.ts): Generates and returns a JSON Schema representation matching a TypeScript type at compile time (supports `'draft-07'` default, `'draft-2020-12'`, `'openapi-3.0'`, and `'openapi-3.1'` targets, with `x-typescript-type` for `Date`/`URL`/`RegExp`/`Set`/`Map`/`bigint`/etc. and `x-tags` for `tag<'html'>`).
-- [`validateSchema`](src/index.ts) / [`isSchema`](src/index.ts) / [`assertSchema`](src/index.ts) / [`assertGuardSchema`](src/index.ts): Same entrypoints against a runtime JSON Schema value instead of a TypeScript generic.
-- [`compileSchema`](src/runtime/schema-compiler.ts) / [`getOrCompileSchema`](src/runtime/schema-compiler.ts): Compiles (or WeakMap-caches) a runtime JSON Schema into a `CompiledSchema<T>` validator function with Standard Schema v1 (`~standard`) support.
+- [`validateSchema`](src/runtime/schema-compiler.ts) / [`isSchema`](src/runtime/schema-compiler.ts) / [`assertSchema`](src/runtime/schema-compiler.ts) / [`assertGuardSchema`](src/runtime/schema-compiler.ts): Same entrypoints against a runtime JSON Schema value instead of a TypeScript generic (`@webergency-utils/typechecker/runtime/schema-compiler` or `/runtime`).
+- [`compileSchema`](src/runtime/schema-compiler.ts) / [`getOrCompileSchema`](src/runtime/schema-compiler.ts): Compiles (or WeakMap-caches) a runtime JSON Schema into a `CompiledSchema<T>` validator function with Standard Schema v1 (`~standard`) support (`@webergency-utils/typechecker/runtime/schema-compiler` or `/runtime`).
 - [`WithModifiers`](src/runtime/tags.ts): A utility type that applies constraint, format, or transformation tags to properties of deeply nested or external types using dot-separated path mappings.
 - [`ResolveDefaults`](src/runtime/tags.ts): A helper type that removes the optional flag (`?`) from properties that have defined default values.
-- [`convertPropertyCasing`](src/runtime/casing.ts): A runtime utility to recursively change the casing of object keys.
-- [`registerFormat`](src/runtime/validators.ts) / [`unregisterFormat`](src/runtime/validators.ts) / [`hasFormat`](src/runtime/validators.ts) / [`clearCustomFormats`](src/runtime/validators.ts): Runtime registry for custom `format` checks (shared across ESM/CJS via `Symbol.for`).
-- [`toZodIssues`](src/runtime/validators.ts) / [`groupErrorsByPath`](src/runtime/validators.ts) / [`formatValidationErrors`](src/runtime/validators.ts): Transform, group, or format validation errors (including nested union `issues`).
-- [`ZodLikeError`](src/runtime/validators.ts): Error class wrapping validation errors in a structure compatible with libraries expecting Zod errors.
+- [`convertPropertyCasing`](src/runtime/casing.ts): A runtime utility to recursively change the casing of object keys (`@webergency-utils/typechecker/runtime/casing` or `/runtime`).
+- [`registerFormat`](src/runtime/formats.ts) / [`unregisterFormat`](src/runtime/formats.ts) / [`hasFormat`](src/runtime/formats.ts) / [`clearCustomFormats`](src/runtime/formats.ts): Runtime registry for custom `format` checks shared across ESM/CJS via `Symbol.for` (`@webergency-utils/typechecker/runtime/formats`, `/runtime/validators`, or `/runtime`).
+- [`toZodIssues`](src/runtime/errors.ts) / [`groupErrorsByPath`](src/runtime/validators.ts) / [`formatValidationErrors`](src/runtime/validators.ts): Transform, group, or format validation errors including nested union `issues` (`@webergency-utils/typechecker/runtime/errors`, `/runtime/validators`, or `/runtime`).
+- [`ZodLikeError`](src/runtime/errors.ts): Error class wrapping validation errors in a structure compatible with libraries expecting Zod errors (`@webergency-utils/typechecker/runtime/errors`, `/runtime/validators`, or `/runtime`).
 - [`@webergency-utils/typechecker/transformer`](src/transformer.ts): `ts-patch` transform entry for AOT rewrite.
-- [`@webergency-utils/typechecker/unplugin`](src/unplugin.ts) / [`@webergency-utils/typechecker/vite`](src/unplugin.ts): Bundler plugin adapters for Vite, Rollup, Webpack, and esbuild.
+- [`@webergency-utils/typechecker/unplugin`](src/unplugin.ts) / [`@webergency-utils/typechecker/vite`](src/vite.ts): Bundler plugin adapters for Vite (narrowed `./vite` subpath), Rollup (`./rollup`), Webpack (`./webpack`), and esbuild (`./esbuild`).
 - [`@webergency-utils/typechecker/plugin`](src/plugin.ts): Optional language-service plugin for IDE static constraint diagnostics.
 
 ---
@@ -316,7 +316,9 @@ Async runtime helpers that run a compiled validator (`validator<T>()`, `compileS
 
 - **Example**:
   ```typescript
-  import { validator, parser, validateAsync, parseAsync } from '@webergency-utils/typechecker';
+  import { validator, parser } from '@webergency-utils/typechecker';
+  import { validateAsync } from '@webergency-utils/typechecker/runtime/validators';
+  import { parseAsync } from '@webergency-utils/typechecker/runtime/parse';
 
   const checkUser = validator<User>();
   const parseUser = parser<User>();
@@ -378,6 +380,8 @@ Arrays are not valid schemas.
   - `options` (optional): Same as `validate`.
 - **Example**:
   ```typescript
+  import { validateSchema } from '@webergency-utils/typechecker/runtime/schema-compiler';
+
   const result = validateSchema({ type: 'string', minLength: 2 }, name);
   ```
 
@@ -395,7 +399,7 @@ Like `assertGuard`, but against a JSON Schema value. Root replacement throws.
 
 #### `compileSchema<T = unknown>(schema, { schemas?, useDefaults?, formatAssertion? }?): CompiledSchema<T>` / `getOrCompileSchema<T = unknown>(schema, options?): CompiledSchema<T>`
 
-Compiles a runtime JSON Schema (including OpenAPI `discriminator` dispatch on `oneOf`/`anyOf` and `$id` base-URI scoping) into a reusable `CompiledSchema<T>` validator function (also implementing `StandardSchemaV1` via `['~standard']`). `getOrCompileSchema` caches optionless compiled schemas in a `WeakMap` keyed by the schema object reference. Also available from `@webergency-utils/typechecker/runtime/schema-compiler`.
+Compiles a runtime JSON Schema (including OpenAPI `discriminator` dispatch on `oneOf`/`anyOf` and `$id` base-URI scoping) into a reusable `CompiledSchema<T>` validator function (also implementing `StandardSchemaV1` via `['~standard']`). `getOrCompileSchema` caches optionless compiled schemas in a `WeakMap` keyed by the schema object reference. Exported from `@webergency-utils/typechecker/runtime/schema-compiler` (and `@webergency-utils/typechecker/runtime`).
 
 - **Options**:
   - `schemas?: Record<string, JsonSchema | boolean>`: External/multi-document `$ref` registry keyed by URI / `$id`.
@@ -403,7 +407,7 @@ Compiles a runtime JSON Schema (including OpenAPI `discriminator` dispatch on `o
   - `formatAssertion?: boolean` (default `true`): Set to `false` to treat JSON Schema `format` keywords as annotation-only per JSON Schema 2020-12.
 - **Example**:
   ```typescript
-  import { compileSchema } from '@webergency-utils/typechecker';
+  import { compileSchema } from '@webergency-utils/typechecker/runtime/schema-compiler';
 
   const validateOrder = compileSchema(orderSchema, {
     schemas: { 'https://example.com/common.json': commonSchema },
@@ -592,6 +596,8 @@ Special keys such as `__proto__` are preserved as own data properties without ch
 - **Returns**: The casing-converted object with updated TypeScript property keys.
 - **Example**:
   ```typescript
+  import { convertPropertyCasing } from '@webergency-utils/typechecker/runtime/casing';
+
   const apiResponse = convertPropertyCasing(user, 'camelCase');
   ```
 
@@ -605,7 +611,7 @@ Manages runtime custom string formats shared across ESM and CJS boundaries (via 
 - `clearCustomFormats(): void`: Removes all registered custom formats (useful in test teardown).
 
 ```typescript
-import { registerFormat, unregisterFormat, hasFormat, clearCustomFormats } from '@webergency-utils/typechecker';
+import { registerFormat, unregisterFormat, hasFormat, clearCustomFormats } from '@webergency-utils/typechecker/runtime/formats';
 
 registerFormat('sku', /^SKU-[0-9]{4}$/);
 hasFormat('sku'); // true
@@ -618,7 +624,8 @@ clearCustomFormats();
 Maps an array of `IValidationError` objects into a compact `{ [path]: string[] }` dictionary (using `'$'` for root-level errors), suitable for HTTP 400 responses or form error state.
 
 ```typescript
-import { validate, formatValidationErrors } from '@webergency-utils/typechecker';
+import { validate } from '@webergency-utils/typechecker';
+import { formatValidationErrors } from '@webergency-utils/typechecker/runtime/validators';
 
 const res = validate<User>(input);
 if (!res.success) {
@@ -629,7 +636,7 @@ if (!res.success) {
 
 #### `toZodIssues(errors: IValidationError[]): any[]` / `toStandardSchemaIssues(errors: IValidationError[]): StandardSchemaV1.Issue[]`
 
-Converts internal validation errors into Zod-compatible issues or Standard Schema v1 issues. Flattens nested union `issues` into a flat list.
+Converts internal validation errors into Zod-compatible issues or Standard Schema v1 issues. Flattens nested union `issues` into a flat list. `toZodIssues()` maps errors to real Zod issue codes (`'invalid_type'`, `'too_small'`, `'too_big'`, `'invalid_string'`, `'not_multiple_of'`, `'unrecognized_keys'`, `'invalid_union'`, `'invalid_enum_value'`, `'invalid_literal'`, falling back to `'custom'` for custom validators or unmapped errors).
 
 - **Parameters**:
   - `errors`: Array of `IValidationError`.
@@ -653,7 +660,15 @@ An error class wrapper that transforms internal validation errors into a Zod-lik
   - `issues`: Zod-like issue array.
 
 > [!NOTE]
-> Low-level AOT codegen runtime helpers (`createValidator`, `createStandardSchema`, `coerceQueryNumber`, `coerceQueryBoolean`, `coerceQueryDate`, `coerceJsonDate`, `validators`, etc.) are intentionally kept off the root `@webergency-utils/typechecker` barrel and live under `@webergency-utils/typechecker/runtime` (and its domain subpaths `/runtime/validators`, `/runtime/parse`, `/runtime/serialize`, `/runtime/clone`, `/runtime/random`).
+> **Runtime subpath imports (Tree-Shaking)**: The root `@webergency-utils/typechecker` entrypoint exports only AOT compile-time macros and TypeScript types/tags (~2 KB with zero eager runtime imports). Import runtime helpers from their dedicated subpaths (or the convenience `@webergency-utils/typechecker/runtime` barrel):
+> - Schema compilation: `validateSchema`, `isSchema`, `assertSchema`, `assertGuardSchema`, `compileSchema`, `getOrCompileSchema` -> `@webergency-utils/typechecker/runtime/schema-compiler`
+> - Validation & async: `validateAsync`, `formatValidationErrors`, `groupErrorsByPath`, individual `v*` validators (`vString`, `vNumber`, `vObject`, ...) -> `@webergency-utils/typechecker/runtime/validators`
+> - Error adapters: `ZodLikeError`, `toZodIssues`, `toStandardSchemaIssues` -> `@webergency-utils/typechecker/runtime/errors` (also re-exported from `/runtime/validators`)
+> - Format registry: `registerFormat`, `unregisterFormat`, `hasFormat`, `clearCustomFormats`, `isFormatValid` -> `@webergency-utils/typechecker/runtime/formats` (also re-exported from `/runtime/validators`)
+> - FormData/Headers extraction: `extractFormDataObject`, `extractHeadersObject`, `assignBracketPair`, `splitHeaderList`, `toHeaderKebabKey`, `ALL_SOURCES` -> `@webergency-utils/typechecker/runtime/sources`
+> - Deep equality & uniqueness: `deepEqual`, `createUniqueItemSet`, `hasUniqueItems` -> `@webergency-utils/typechecker/runtime/deep-equal` (also re-exported from `/runtime/validators`)
+> - Parse / Serialize errors & helpers: `ParseError`, `parseAsync` -> `@webergency-utils/typechecker/runtime/parse`; `SerializationError` -> `@webergency-utils/typechecker/runtime/serialize`
+> - Casing utilities: `convertPropertyCasing`, `formatCasing` -> `@webergency-utils/typechecker/runtime/casing`
 
 ---
 
@@ -880,7 +895,7 @@ Used to apply value constraints to types.
 | `constraint.Positive<Msg?>` | Restricts `number | bigint` to $> 0$. |
 | `constraint.NonNegative<Msg?>` | Restricts `number | bigint` to $\ge 0$. |
 | `constraint.Negative<Msg?>` | Restricts `number | bigint` to $< 0$. |
-| `constraint.Finite<Msg?>` | Restricts `number` to finite values (`Number.isFinite`; rejects `±Infinity`). |
+| `constraint.Finite<Msg?>` | Explicitly marks a `number` as finite (`Number.isFinite`, emitting `x-finite: true` in JSON Schema). Note: `number` already rejects `NaN`, `Infinity`, and `-Infinity` by default across `is`, `validate`, `parse`, and `compileSchema`. |
 | `constraint.MinDate<Iso, Msg?>` | Restricts `Date` or ISO date/date-time string to timestamps $\ge$ `Date.parse(Iso)`. |
 | `constraint.MaxDate<Iso, Msg?>` | Restricts `Date` or ISO date/date-time string to timestamps $\le$ `Date.parse(Iso)`. |
 | `constraint.MinItems<N, Msg?>` | Restricts array length to $\ge N$. |
@@ -1077,7 +1092,7 @@ interface CreateProductInput {
 
 ### `validate`, `is`, `assert`, `assertGuard`, `validator`, `jsonSchema`, `standardSchema`, `parse`, `parser`, `safeParse`, `serializer`, `stringify`, `safeSerialize`, `clone`, `cloner`, `prune`, `pruner`, `random`, or `randomGenerator` throw “transformer was not applied”
 - **Cause**: The compiler transformer did not rewrite the call at build time. Untransformed stubs always throw.
-- **Diagnostics Check**: Inspect your built `.js` output. If it still contains `validate(...)` / `is(...)` / `assert(...)` as package imports rather than `__tcRuntime.validate(...)` (etc.), the transformer did not run.
+- **Diagnostics Check**: Inspect your built `.js` output. If it still contains `validate(...)` / `is(...)` / `assert(...)` imported from `@webergency-utils/typechecker` rather than direct named runtime calls (`__tc_validate(...)` / hoisted `__val_*` / `__is_*` helpers), the transformer did not run.
 - **Fix**:
   1. For `tsc` builds, verify `npx ts-patch install` was executed and `{ "transform": "@webergency-utils/typechecker/transformer" }` is registered in `tsconfig.json` `compilerOptions.plugins`.
   2. For Vite, Rollup, Webpack, or esbuild builds, register `typecheckerVite` (`@webergency-utils/typechecker/vite`) or the matching adapter from `@webergency-utils/typechecker/unplugin`.

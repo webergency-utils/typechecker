@@ -7,23 +7,24 @@ import {
     pruner as rawPruner,
     random as rawRandom,
     randomGenerator as rawRandomGenerator,
-    validateSchema,
-    compileSchema,
-    ParseError,
-    SerializationError,
     type ParseOutput,
     type SerializeInput,
     type tag
 } from '../src/index.js';
+import { validateSchema, compileSchema } from '../src/runtime/schema-compiler.js';
+import { SerializationError } from '../src/runtime/serializer-runtime.js';
+import { validators } from '../src/runtime/validators.js';
 import {
-    validators,
+    ALL_SOURCES,
     assignBracketPair,
     extractFormDataObject,
     extractHeadersObject,
+    resolveHeaderPropEntry,
     splitHeaderList,
     toHeaderKebabKey
-} from '../src/runtime/validators.js';
+} from '../src/runtime/sources.js';
 import {
+    ParseError,
     expectFile,
     expectBlob,
     redactParseSecret,
@@ -1049,7 +1050,7 @@ describe( 'Tier 2 Features', () =>
             validators.props({ ro : 'injected' }, {}, '', probeCtx, [[ 'ro', true, ( v: any ) => v, false, true ]]);
 
             const addOut: Record<string, any> = {};
-            const hdrHelperCtx: any = { mode : 'strict', from : 'headers', errors : [], root : {}, success : true };
+            const hdrHelperCtx: any = { mode : 'strict', from : 'headers', errors : [], root : {}, success : true, _sources : ALL_SOURCES };
             validators.additionalProps({ host : 'ex.com', 'x-num' : 5 }, addOut, '', hdrHelperCtx, [ 'host' ], ( v: any ) => v );
 
             const patOut: Record<string, any> = {};
@@ -1062,14 +1063,14 @@ describe( 'Tier 2 Features', () =>
                 [[ /^x-/, ( v: any ) => v ]]
             );
 
-            const recFdCtx: any = { mode : 'strict', from : 'formData', errors : [], root : {}, success : true };
+            const recFdCtx: any = { mode : 'strict', from : 'formData', errors : [], root : {}, success : true, _sources : ALL_SOURCES };
             const directRecFdOk = validators.record( recordFd, '', recFdCtx, ( v: any ) => Number( v ));
-            const recFdFailCtx: any = { mode : 'strict', from : 'formData', errors : [], root : {}, success : true };
+            const recFdFailCtx: any = { mode : 'strict', from : 'formData', errors : [], root : {}, success : true, _sources : ALL_SOURCES };
             validators.record( 123, '', recFdFailCtx, ( v: any ) => v );
 
-            const recHdrCtx: any = { mode : 'strict', from : 'headers', errors : [], root : {}, success : true };
+            const recHdrCtx: any = { mode : 'strict', from : 'headers', errors : [], root : {}, success : true, _sources : ALL_SOURCES };
             const directRecHdrOk = validators.record({ 'X-A' : '1' }, '', recHdrCtx, ( v: any ) => Number( v ));
-            const recHdrFailCtx: any = { mode : 'strict', from : 'headers', errors : [], root : {}, success : true };
+            const recHdrFailCtx: any = { mode : 'strict', from : 'headers', errors : [], root : {}, success : true, _sources : ALL_SOURCES };
             validators.record( 123, '', recHdrFailCtx, ( v: any ) => v );
 
             // Assert
@@ -1085,6 +1086,8 @@ describe( 'Tier 2 Features', () =>
             expect( badKeyHdr ).toBeUndefined();
             expect( cookiesHdr ).toEqual({ 'set-cookie' : [ 'c1=1', 'c2=2' ], 'x-ok' : 'yes' });
             expect( plainProtoHdr ).toEqual({ 'x-str' : 'val' });
+            expect( resolveHeaderPropEntry({ XCustom : 'ok' }, 'XCustom' )).toEqual([ true, 'ok', 'XCustom' ]);
+            expect( resolveHeaderPropEntry({}, 'XCustom' )).toEqual([ false, undefined, 'XCustom' ]);
 
             expect( roInMemory.success ).toBe( true );
             expect( roStrictFail.success ).toBe( false );

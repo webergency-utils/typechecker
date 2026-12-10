@@ -5,12 +5,14 @@ import {
     assert,
     assertGuard,
     jsonSchema,
-    standardSchema,
+    standardSchema
+} from '../src/index.js';
+import {
     validateSchema,
     isSchema,
     assertSchema,
     assertGuardSchema
-} from '../src/index.js';
+} from '../src/runtime/schema-compiler.js';
 
 describe( 'Runtime stubs without transformer', () =>
 {

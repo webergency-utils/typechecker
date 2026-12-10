@@ -1,16 +1,11 @@
 import {
-    validators,
+    vCustom,
+    vFormat,
     report,
     runWithAsyncValidationCollector,
     isMultipleOfNumber,
-    hasUniqueItems,
     isPlainObject,
     findExclusiveKeyArm,
-    assignBracketPair,
-    extractFormDataObject,
-    extractHeadersObject,
-    MAX_BRACKET_KEYS,
-    splitHeaderList,
     formatConstraintMessage,
     redactSecretText,
     isMinDateValid,
@@ -23,7 +18,15 @@ import {
     type ValidationMode,
     type UnionResolution
 } from './validators.js';
-export { formatConstraintMessage, validators };
+import {
+    assignBracketPair,
+    extractFormDataObject,
+    extractHeadersObject,
+    MAX_BRACKET_KEYS,
+    splitHeaderList
+} from './sources.js';
+import { hasUniqueItems } from './deep-equal.js';
+export { formatConstraintMessage, vCustom };
 import { getCachedPattern, testRegex } from './regex.js';
 export { getCachedPattern, testRegex };
 import { resolvePath, hasPath, tokenizePath, isIndexSegment } from './path.js';
@@ -209,7 +212,7 @@ export function expectString( v: any, path: string ): string
 
 export function expectNumber( v: any, path: string ): number
 {
-    if( typeof v !== 'number' || Number.isNaN( v )){ throw new ParseError( path, 'Type<number>' ) }
+    if( typeof v !== 'number' || !Number.isFinite( v )){ throw new ParseError( path, 'Type<number>' ) }
 
     return v;
 }
@@ -607,13 +610,13 @@ export function parseHeaders( raw: unknown ): Record<string, any>
 
 export function coerceNumber( val: any, path: string ): number
 {
-    if( typeof val === 'number' && !Number.isNaN( val )){ return val }
+    if( typeof val === 'number' && Number.isFinite( val )){ return val }
 
     if( typeof val === 'string' && val.trim() !== '' )
     {
         const num = Number( val );
 
-        if( !Number.isNaN( num ) && Number.isFinite( num )){ return num }
+        if( Number.isFinite( num )){ return num }
     }
 
     throw new ParseError( path, 'Type<number>' );
@@ -1342,7 +1345,7 @@ export function applyParseConstraints(
                 root        : root !== undefined ? root : v,
                 secretDepth : parseSecretDepth
             };
-            v = validators.format( v, path, ctx as any, c.value, msg );
+            v = vFormat( v, path, ctx as any, c.value, msg );
 
             if( !ctx.success )
             {

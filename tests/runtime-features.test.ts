@@ -90,15 +90,17 @@ describe( 'Runtime features & optimizations', () =>
             expect( ctx.errors[3].code ).toBe( 'integer' );
             expect( ctx.errors[3].params ).toBeUndefined();
 
-            // toZodIssues stays completely unchanged with code: 'custom'
+            // toZodIssues maps structured error codes to real Zod issue codes
             const zodIssues = toZodIssues( ctx.errors );
             expect( zodIssues[0]).toEqual({
-                code     : 'custom',
+                code     : 'invalid_type',
                 path     : [ 'name' ],
                 message  : 'Type<string>',
                 received : 123
             });
-            expect( zodIssues[1].code ).toBe( 'custom' );
+            expect( zodIssues[1].code ).toBe( 'too_small' );
+            expect( zodIssues[2].code ).toBe( 'invalid_string' );
+            expect( zodIssues[3].code ).toBe( 'invalid_type' );
         });
 
         it( 'preserves structured code and params even when a custom message overrides error text', () =>
@@ -258,9 +260,9 @@ describe( 'Runtime features & optimizations', () =>
                 expect( isFormatValid( s, 'relative-json-pointer' )).toBe( false );
             }
 
-            const res = rootEntry.validateSchema({ type : 'string', format : 'json-pointer' }, '/users/0' );
+            const res = runtimeEntry.validateSchema({ type : 'string', format : 'json-pointer' }, '/users/0' );
             expect( res.success ).toBe( true );
-            const badRes = rootEntry.validateSchema({ type : 'string', format : 'relative-json-pointer' }, '/not-relative' );
+            const badRes = runtimeEntry.validateSchema({ type : 'string', format : 'relative-json-pointer' }, '/not-relative' );
             expect( badRes.success ).toBe( false );
             expect( badRes.errors[0].code ).toBe( 'invalid_format' );
             expect( badRes.errors[0].params ).toEqual({ format : 'relative-json-pointer' });
@@ -714,15 +716,14 @@ describe( 'Runtime features & optimizations', () =>
 
     describe( '6. Public entrypoint re-exports', () =>
     {
-        it( 'exposes all new helpers from both root and runtime barrels', () =>
+        it( 'exposes all runtime helpers from the runtime barrel while keeping root entrypoint macro-only', () =>
         {
-            expect( rootEntry.formatValidationErrors ).toBe( formatValidationErrors );
-            expect( rootEntry.registerFormat ).toBe( registerFormat );
-            expect( rootEntry.unregisterFormat ).toBe( unregisterFormat );
-            expect( rootEntry.hasFormat ).toBe( hasFormat );
-            expect( rootEntry.clearCustomFormats ).toBe( clearCustomFormats );
-            expect( rootEntry.validateAsync ).toBe( validateAsync );
-            expect( rootEntry.parseAsync ).toBe( parseAsync );
+            expect(( rootEntry as Record<string, unknown> ).formatValidationErrors ).toBeUndefined();
+            expect(( rootEntry as Record<string, unknown> ).registerFormat ).toBeUndefined();
+            expect(( rootEntry as Record<string, unknown> ).validateAsync ).toBeUndefined();
+            expect(( rootEntry as Record<string, unknown> ).parseAsync ).toBeUndefined();
+            expect(( rootEntry as Record<string, unknown> ).compileSchema ).toBeUndefined();
+            expect(( rootEntry as Record<string, unknown> ).convertPropertyCasing ).toBeUndefined();
 
             expect( runtimeEntry.formatValidationErrors ).toBe( formatValidationErrors );
             expect( runtimeEntry.registerFormat ).toBe( registerFormat );

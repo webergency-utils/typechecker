@@ -41,7 +41,7 @@ describe( 'Transformer Call Expression Replacements', () =>
             const res = validate<number>(x, 'relaxed');
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( '__tcRuntime.validate(' );
+        expect( compiled ).toContain( '__tc_validate(' );
         expect( compiled ).toContain( "'relaxed'" );
     });
 
@@ -53,7 +53,7 @@ describe( 'Transformer Call Expression Replacements', () =>
             const res = validate<number>(x, { mode: 'relaxed', from: 'query', mutate: true });
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( '__tcRuntime.validate(' );
+        expect( compiled ).toContain( '__tc_validate(' );
         expect( compiled ).toContain( "mode: 'relaxed'" );
         expect( compiled ).toContain( "from: 'query'" );
         expect( compiled ).toContain( 'mutate: true' );
@@ -68,7 +68,7 @@ describe( 'Transformer Call Expression Replacements', () =>
         `;
         const compiled = compileAndTransform( code );
 
-        expect( compiled ).toContain( '__tcRuntime.validate(' );
+        expect( compiled ).toContain( '__tc_validate(' );
         expect( compiled ).toContain( '__val_' );
         expect( compiled ).toContain( 'checkSchema(' );
         expect( compiled ).not.toContain( 'check<number>' );
@@ -85,7 +85,7 @@ describe( 'Transformer Call Expression Replacements', () =>
         `;
         const compiled = compileAndTransform( code );
 
-        expect( compiled ).toContain( '__tcRuntime.validate(' );
+        expect( compiled ).toContain( '__tc_validate(' );
         expect( compiled ).toContain( '__val_' );
         expect( compiled ).toContain( 'typechecker.validateSchema(' );
         expect( compiled ).not.toContain( 'typechecker.validate<number>' );
@@ -123,13 +123,13 @@ describe( 'Transformer Call Expression Replacements', () =>
             const res = validate<ApiKey>({ key: "web_abc", age: 20, name: "Tom", email: "tom@web.com", id: "507f1f77bcf86cd799439011" });
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'validators.custom' );
+        expect( compiled ).toContain( '__tc_vCustom' );
         expect( compiled ).toContain( 'startsWithWeb' );
-        expect( compiled ).toContain( 'validators.minimum' );
-        expect( compiled ).toContain( 'validators.maximum' );
-        expect( compiled ).toContain( 'validators.minLength' );
-        expect( compiled ).toContain( 'validators.maxLength' );
-        expect( compiled ).toContain( 'validators.format' );
+        expect( compiled ).toContain( '__tc_vMinimum' );
+        expect( compiled ).toContain( '__tc_vMaximum' );
+        expect( compiled ).toContain( '__tc_vMinLength' );
+        expect( compiled ).toContain( '__tc_vMaxLength' );
+        expect( compiled ).toContain( '__tc_vFormat' );
     });
 
     it( 'should transform types with tag.Default initializers', () => 
@@ -173,8 +173,8 @@ describe( 'Transformer Call Expression Replacements', () =>
             const res = validate<Row>({ n: "42", b: "true" });
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'v = validators.coerceQueryNumber(v);' );
-        expect( compiled ).toContain( 'v = validators.coerceQueryBoolean(v);' );
+        expect( compiled ).toContain( 'v = __tc_coerceQueryNumber(v);' );
+        expect( compiled ).toContain( 'v = __tc_coerceQueryBoolean(v);' );
     });
 
     it( 'should transform types with transform namespace and custom mappers', () => 
@@ -192,7 +192,7 @@ describe( 'Transformer Call Expression Replacements', () =>
         const compiled = compileAndTransform( code );
         expect( compiled ).toContain( 'v = v.trim();' );
         expect( compiled ).toContain( 'v = v.toLowerCase();' );
-        expect( compiled ).toContain( 'v = validators.coerceQueryDate(v);' );
+        expect( compiled ).toContain( 'v = __tc_coerceQueryDate(v);' );
         expect( compiled ).toContain( 'v = customSuffix(v);' );
     });
 
@@ -229,7 +229,7 @@ describe( 'Transformer Call Expression Replacements', () =>
         `;
         const compiled = compileAndTransform( code );
         expect( compiled ).toContain( '__val_' );
-        expect( compiled ).toContain( '__tcRuntime.validate(' );
+        expect( compiled ).toContain( '__tc_validate(' );
         expect( compiled ).not.toContain( '__schema_' );
         expect( compiled ).not.toContain( 'MetadataStore' );
         expect( compiled ).not.toContain( 'registerValidator' );
@@ -351,8 +351,8 @@ describe( 'Transformer Call Expression Replacements', () =>
             });
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'validators.set' );
-        expect( compiled ).toContain( 'validators.map' );
+        expect( compiled ).toContain( '__tc_vSet' );
+        expect( compiled ).toContain( '__tc_vMap' );
     });
 
     it( 'should use distinct validators for Set and Map type arguments', () => 
@@ -373,11 +373,11 @@ describe( 'Transformer Call Expression Replacements', () =>
             });
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'validators.set' );
+        expect( compiled ).toContain( '__tc_vSet' );
         // Distinct hashes prove Set<number> and Set<string> are not collapsed
-        const setHashes = [...compiled.matchAll( /validators\.set\(v, path, ctx, (__val_[a-f0-9]+)\)/g )].map( m => m[1]);
+        const setHashes = [...compiled.matchAll( /__tc_vSet\(v, path, ctx, (__val_[a-f0-9]+)\)/g )].map( m => m[1]);
         expect( new Set( setHashes ).size ).toBe( 2 );
-        const mapHashes = [...compiled.matchAll( /validators\.map\(v, path, ctx, (__val_[a-f0-9]+), (__val_[a-f0-9]+)\)/g )]
+        const mapHashes = [...compiled.matchAll( /__tc_vMap\(v, path, ctx, (__val_[a-f0-9]+), (__val_[a-f0-9]+)\)/g )]
             .map( m => `${m[1]}:${m[2]}` );
         expect( new Set( mapHashes ).size ).toBe( 2 );
     });
@@ -390,7 +390,7 @@ describe( 'Transformer Call Expression Replacements', () =>
             assertGuard<number>(x);
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( '__tcRuntime.assertGuard(' );
+        expect( compiled ).toContain( '__tc_assertGuard(' );
     });
 
     it( 'should emit Date and Record json schemas matching runtime validators', () => 
@@ -418,8 +418,8 @@ describe( 'Transformer Call Expression Replacements', () =>
             const res = validate<User>({ email: "invalid", age: 16 });
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'v = validators.format(v, path, ctx, "email", "Please supply a valid email address")' );
-        expect( compiled ).toContain( 'validators.minimum(v, path, ctx, 18, "You must be 18 or older")' );
+        expect( compiled ).toContain( 'v = __tc_vFormat(v, path, ctx, "email", "Please supply a valid email address")' );
+        expect( compiled ).toContain( '__tc_vMinimum(v, path, ctx, 18, "You must be 18 or older")' );
     });
 
     it( 'should prioritize specific messages over fallback message', () => 
@@ -435,8 +435,8 @@ describe( 'Transformer Call Expression Replacements', () =>
             const res = validate<User>({ age: 16 });
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'validators.minimum(v, path, ctx, 18, "Too young")' );
-        expect( compiled ).toContain( 'validators.maximum(v, path, ctx, 99, "Too old")' );
+        expect( compiled ).toContain( '__tc_vMinimum(v, path, ctx, 18, "Too young")' );
+        expect( compiled ).toContain( '__tc_vMaximum(v, path, ctx, 99, "Too old")' );
     });
 
     it( 'should transform function types', () => 
@@ -447,7 +447,7 @@ describe( 'Transformer Call Expression Replacements', () =>
             const res = validate<Handler>(( n ) => String( n ));
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'validators.function' );
+        expect( compiled ).toContain( '__tc_vFunction' );
     });
 
     it( 'should merge pure object intersections and emit x-typescript-type for Set/bigint', () => 
@@ -480,9 +480,9 @@ describe( 'Transformer Call Expression Replacements', () =>
             const res = validate<Row>({ id: 1, extra: 2 });
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'validators.props' );
-        expect( compiled ).toContain( 'validators.additionalProps' );
-        expect( compiled ).not.toContain( 'validators.record' );
+        expect( compiled ).toContain( '__tc_vProps' );
+        expect( compiled ).toContain( '__tc_vAdditionalProps' );
+        expect( compiled ).not.toContain( '__tc_vRecord' );
     });
 
     it( 'should transform is and assert entrypoints', () => 
@@ -495,8 +495,8 @@ describe( 'Transformer Call Expression Replacements', () =>
         `;
         const compiled = compileAndTransform( code );
         expect( compiled ).toMatch( /__is_[a-f0-9]+\(1\)/ );
-        expect( compiled ).toContain( '__tcRuntime.is(' );
-        expect( compiled ).toContain( '__tcRuntime.assert(' );
+        expect( compiled ).toContain( '__tc_is(' );
+        expect( compiled ).toContain( '__tc_assert(' );
     });
 
     it( 'should leave validateSchema options and calls untouched by the transformer', () =>
@@ -538,10 +538,10 @@ describe( 'Transformer Call Expression Replacements', () =>
             const p = validate<Promise<number>>(Promise.resolve(1));
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'validators.literal' );
-        expect( compiled ).toContain( 'validators.never' );
-        expect( compiled ).toContain( 'validators.symbol' );
-        expect( compiled ).toContain( 'validators.templateLiteral' );
+        expect( compiled ).toContain( '__tc_vLiteral' );
+        expect( compiled ).toContain( '__tc_vNever' );
+        expect( compiled ).toContain( '__tc_vSymbol' );
+        expect( compiled ).toContain( '__tc_vTemplateLiteral' );
         expect( compiled ).toContain( '1n' );
         expect( compiled ).toContain( 'Promise' );
     });
@@ -560,7 +560,7 @@ describe( 'Transformer Call Expression Replacements', () =>
         `;
         const compiled = compileAndTransform( code );
 
-        expect( compiled ).toMatch( /validators\.(minItems|maxItems|uniqueItems)/ );
+        expect( compiled ).toMatch( /__tc_v(MinItems|MaxItems|UniqueItems)/ );
         expect( compiled ).toContain( '__val_' );
         expect( compiled ).toContain( '__schema_' );
         expect( compiled ).toContain( '"requires": ".password"' );
@@ -579,7 +579,7 @@ describe( 'Transformer Call Expression Replacements', () =>
         `;
         const compiled = compileAndTransform( code );
 
-        expect( compiled ).toMatch( /validators\.(minProperties|maxProperties)/ );
+        expect( compiled ).toMatch( /__tc_v(MinProperties|MaxProperties)/ );
         expect( compiled ).toContain( '"minProperties": 2' );
         expect( compiled ).toContain( '"maxProperties": 5' );
     });
@@ -601,8 +601,8 @@ describe( 'Transformer Call Expression Replacements', () =>
         `;
         const compiled = compileAndTransform( code );
 
-        expect( compiled ).toContain( 'validators.contains' );
-        expect( compiled ).toContain( 'validators.propertyNames' );
+        expect( compiled ).toContain( '__tc_vContains' );
+        expect( compiled ).toContain( '__tc_vPropertyNames' );
         expect( compiled ).toContain( '"contains"' );
         expect( compiled ).toContain( '"minContains": 2' );
         expect( compiled ).toContain( '"maxContains": 3' );
@@ -683,8 +683,8 @@ describe( 'Transformer Call Expression Replacements', () =>
 
         expect( new Set( names ).size ).toBe( names.length );
         expect( compiled ).toContain( 'function validators()' );
-        expect( compiled ).toMatch( /const validators_1 = __tcRuntime\.validators/ );
-        expect( compiled ).toMatch( /validators_1\.number/ );
+        expect( compiled ).not.toContain( 'const validators' );
+        expect( compiled ).toContain( '__tc_vNumber' );
         expect( compiled ).toMatch( /const __val_[a-f0-9]+ = / );
     });
 
@@ -700,53 +700,54 @@ describe( 'Transformer Call Expression Replacements', () =>
 
         expect( new Set( names ).size ).toBe( names.length );
         expect( compiled ).toContain( "import { validators } from 'unrelated-validator'" );
-        expect( compiled ).toMatch( /const validators_1 = __tcRuntime\.validators/ );
+        expect( compiled ).not.toContain( 'const validators' );
+        expect( compiled ).toContain( '__tc_vNumber' );
     });
 
-    it( 'should not collide with a user declared runtime namespace name', () =>
+    it( 'should not collide with a user declared runtime alias name', () =>
     {
         const code = `
             import { validate } from '../src/index.js';
-            const __tcRuntime = { nope: true };
+            const __tc_validate = { nope: true };
             const r = validate<number>(1);
         `;
         const compiled = compileAndTransform( code );
         const names = topLevelBindings( compiled );
 
         expect( new Set( names ).size ).toBe( names.length );
-        expect( compiled ).toContain( 'import * as __tcRuntime_1 from "@webergency-utils/typechecker/runtime/validators"' );
-        expect( compiled ).toContain( '__tcRuntime_1.validate(' );
-        expect( compiled ).toContain( 'const __tcRuntime = { nope: true }' );
+        expect( compiled ).toContain( 'validate as __tc_validate_1' );
+        expect( compiled ).toContain( '__tc_validate_1(' );
+        expect( compiled ).toContain( 'const __tc_validate = { nope: true }' );
     });
 
-    it( 'should not let a nested binding shadow the runtime namespace', () =>
+    it( 'should not let a nested binding shadow the runtime alias', () =>
     {
         const code = `
             import { validate } from '../src/index.js';
             export function f() {
-                const __tcRuntime = { fake: true };
+                const __tc_validate = { fake: true };
                 return validate<number>(1);
             }
         `;
         const compiled = compileAndTransform( code );
 
-        expect( compiled ).toContain( 'import * as __tcRuntime_1 from "@webergency-utils/typechecker/runtime/validators"' );
-        expect( compiled ).toContain( '__tcRuntime_1.validate(' );
-        expect( compiled ).toContain( 'const __tcRuntime = { fake: true }' );
+        expect( compiled ).toContain( 'validate as __tc_validate_1' );
+        expect( compiled ).toContain( '__tc_validate_1(' );
+        expect( compiled ).toContain( 'const __tc_validate = { fake: true }' );
     });
 
-    it( 'should not let a parameter shadow the runtime namespace', () =>
+    it( 'should not let a parameter shadow the runtime alias', () =>
     {
         const code = `
             import { validate } from '../src/index.js';
-            export function h(__tcRuntime: any) {
+            export function h(__tc_validate: any) {
                 return validate<number>(1);
             }
         `;
         const compiled = compileAndTransform( code );
 
-        expect( compiled ).toContain( 'import * as __tcRuntime_1 from "@webergency-utils/typechecker/runtime/validators"' );
-        expect( compiled ).toContain( '__tcRuntime_1.validate(' );
+        expect( compiled ).toContain( 'validate as __tc_validate_1' );
+        expect( compiled ).toContain( '__tc_validate_1(' );
     });
 
     it( 'should emit a self-contained runtime import that survives CommonJS emit', () =>
@@ -760,8 +761,8 @@ describe( 'Transformer Call Expression Replacements', () =>
 
         // The user import is elided once calls become synthesized nodes, so the emit must not rely on it.
         expect( emitted ).toContain( 'require("@webergency-utils/typechecker/runtime/validators")' );
-        expect( emitted ).toMatch( /const __tcRuntime = .*require\("@webergency-utils\/typechecker\/runtime\/validators"\)/ );
-        expect( emitted ).toContain( '__tcRuntime.validate(' );
+        expect( emitted ).toMatch( /const __tcMod_validators = .*require\("@webergency-utils\/typechecker\/runtime\/validators"\)/ );
+        expect( emitted ).toContain( '__tc_validate(' );
         expect( emitted ).not.toMatch( /=\s*rt\.validators/ );
     });
 
@@ -779,8 +780,8 @@ describe( 'Transformer Call Expression Replacements', () =>
         const guards = compiled.match( /const __is_[a-f0-9]+ =/g ) || [];
         expect( vals.length ).toBe( 1 );
         expect( guards.length ).toBe( 1 );
-        expect( compiled ).toContain( '__tcRuntime.validate(' );
-        expect( compiled ).toContain( '__tcRuntime.assert(' );
+        expect( compiled ).toContain( '__tc_validate(' );
+        expect( compiled ).toContain( '__tc_assert(' );
         expect( compiled ).toMatch( /__is_[a-f0-9]+\(3\)/ );
         expect( compiled ).toMatch( /__is_[a-f0-9]+\(4\)/ );
         expect( compiled ).not.toContain( 'registerValidator' );
@@ -808,8 +809,8 @@ describe( 'Transformer Call Expression Replacements', () =>
         expect( compiled ).not.toContain( 'parse<Inner>' );
         expect( compiled ).not.toContain( 'assert<Outer>' );
         expect( compiled ).not.toContain( "assert<{ mode: 'strict' }>" );
-        expect( compiled ).toContain( '__tcRuntime.validate(' );
-        expect( compiled ).toContain( '__tcRuntime.assert(' );
+        expect( compiled ).toContain( '__tc_validate(' );
+        expect( compiled ).toContain( '__tc_assert(' );
         expect( compiled ).toMatch( /__is_[a-f0-9]+\(__parse_/ );
         expect( compiled ).toContain( '__parse_' );
         expect( compiled ).toContain( '__ser_' );

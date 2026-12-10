@@ -17,7 +17,7 @@ import {
     applyJsonReplacer,
     SerializationError
 } from '../src/runtime/serializer-runtime.js';
-import { validateSchema } from '../src/index.js';
+import { validateSchema } from '../src/runtime/schema-compiler.js';
 
 describe( 'Tier 1 Features', () =>
 {

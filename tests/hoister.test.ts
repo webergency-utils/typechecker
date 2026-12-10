@@ -58,10 +58,12 @@ describe( 'hoister', () =>
         const printed = printSource( hoistEmitLocals( source, cache ));
 
         // Assert
-        expect( printed.indexOf( 'import * as __tcRuntime' )).toBeLessThan( printed.indexOf( 'import { value }' ));
-        expect( printed.indexOf( 'import { value }' )).toBeLessThan( printed.indexOf( 'const validators =' ));
-        expect( printed.indexOf( 'const validators =' )).toBeLessThan( printed.indexOf( 'export const ready' ));
-        expect( printed ).toContain( 'const __val_abc123 =' );
+        expect( printed.indexOf( 'import { vString as __tc_vString } from "@webergency-utils/typechecker/runtime/validators"' ))
+            .toBeLessThan( printed.indexOf( 'import { value }' ));
+        expect( printed.indexOf( 'import { value }' )).toBeLessThan( printed.indexOf( 'const __val_abc123 =' ));
+        expect( printed.indexOf( 'const __val_abc123 =' )).toBeLessThan( printed.indexOf( 'export const ready' ));
+        expect( printed ).toContain( 'const __val_abc123 = __tc_vString;' );
+        expect( printed ).not.toContain( 'const validators =' );
         expect( printed ).not.toContain( 'registerValidator' );
         expect( printed ).not.toContain( '__WEBERGENCY_TYPECHECKER' );
     });
@@ -111,10 +113,10 @@ describe( 'hoister', () =>
         expect( printed.match( /const __schema_dup =/g )?.length ).toBe( 1 );
     });
 
-    it( 'should rename nested validator references when the name is taken', () =>
+    it( 'should avoid colliding with a user-declared local name when hoisting named validator imports', () =>
     {
         // Arrange
-        const source = sourceFrom( 'function validators() { return 1; }' );
+        const source = sourceFrom( 'function __tc_vArray() { return 1; } function validators() { return 1; }' );
         const cache = new Map<string, ts.Expression>([
             ['nested', exprFrom( '(v, path, ctx) => validators.array(v, path, ctx, validators.string)' )]
         ]);
@@ -125,12 +127,12 @@ describe( 'hoister', () =>
 
         // Assert
         expect( names.validatorsName ).toBe( 'validators_1' );
-        expect( printed ).toContain( 'validators_1.array' );
-        expect( printed ).toContain( 'validators_1.string' );
-        expect( printed ).not.toMatch( /[^_]validators\.(array|string)/ );
+        expect( printed ).toContain( 'import { vArray as __tc_vArray_1, vString as __tc_vString } from "@webergency-utils/typechecker/runtime/validators"' );
+        expect( printed ).toContain( '__tc_vArray_1(v, path, ctx, __tc_vString)' );
+        expect( printed ).not.toContain( 'const validators' );
     });
 
-    it( 'should inject its own runtime import instead of reusing a user import', () =>
+    it( 'should inject its own direct named runtime import instead of reusing a user import', () =>
     {
         // Arrange
         const source = sourceFrom( `
@@ -147,11 +149,12 @@ describe( 'hoister', () =>
 
         // Assert
         expect( names.runtimeNs ).toBe( '__tcRuntime' );
-        expect( printed ).toContain( 'import * as __tcRuntime from "@webergency-utils/typechecker/runtime/validators"' );
-        expect( printed ).toContain( 'const validators = __tcRuntime.validators' );
+        expect( printed ).toContain( 'import { vString as __tc_vString } from "@webergency-utils/typechecker/runtime/validators"' );
+        expect( printed ).toContain( 'const __val_aliased = __tc_vString;' );
+        expect( printed ).not.toContain( 'const validators =' );
     });
 
-    it( 'should avoid colliding with a later validators binding', () =>
+    it( 'should avoid colliding with a later validators binding without redeclaring validators', () =>
     {
         // Arrange
         const source = sourceFrom( `
@@ -168,10 +171,10 @@ describe( 'hoister', () =>
 
         // Assert
         expect( names.validatorsName ).toBe( 'validators_1' );
-        expect( printed ).toContain( 'const validators_1 = __tcRuntime.validators' );
-        expect( printed ).toContain( 'const __val_global = validators_1.string' );
+        expect( printed ).toContain( 'import { vString as __tc_vString } from "@webergency-utils/typechecker/runtime/validators"' );
+        expect( printed ).toContain( 'const __val_global = __tc_vString;' );
     });
-    it( 'should hoist serializer and parser locals and inject runtime without validators', () =>
+    it( 'should hoist serializer and parser locals and inject direct named runtime imports without validators', () =>
     {
         const source = sourceFrom( `
             import { value } from './x.js';
@@ -186,18 +189,19 @@ describe( 'hoister', () =>
 
         const printed = printSource( hoistEmitLocals( source, new Map(), undefined, undefined, undefined, serializers, parsers ));
 
-        expect( printed ).toContain( 'import * as __tcRuntime from "@webergency-utils/typechecker/runtime/serialize"' );
-        expect( printed ).toContain( 'import * as __tcParse from "@webergency-utils/typechecker/runtime/parse"' );
+        expect( printed ).toContain( 'import { serializeString as __tc_serializeString } from "@webergency-utils/typechecker/runtime/serialize"' );
+        expect( printed ).toContain( 'import { coerceNumber as __tc_coerceNumber } from "@webergency-utils/typechecker/runtime/parse"' );
         expect( printed ).not.toContain( 'const validators' );
         expect( printed ).toContain( 'const __ser_s1 =' );
         expect( printed ).toContain( 'const __parse_p1 =' );
-        expect( printed.indexOf( 'import * as __tcRuntime' )).toBeLessThan( printed.indexOf( 'import { value }' ));
+        expect( printed.indexOf( 'import { serializeString as __tc_serializeString }' )).toBeLessThan( printed.indexOf( 'import { value }' ));
     });
 
-    it( 'should rename nested __tcRuntime references when the namespace is taken', () =>
+    it( 'should avoid colliding with a user-declared local alias when hoisting serializer runtime imports', () =>
     {
         const source = sourceFrom( `
-            import __tcRuntime from './other.js';
+            import __tc_serializeString from './other.js';
+            import __tcRuntime from './other2.js';
             export const ready = true;
         ` );
         const serializers = new Map<string, ts.Expression>([
@@ -207,9 +211,8 @@ describe( 'hoister', () =>
         const printed = printSource( hoistEmitLocals( source, new Map(), undefined, names, undefined, serializers ));
 
         expect( names.runtimeNs ).toBe( '__tcRuntime_1' );
-        expect( printed ).toContain( 'import * as __tcRuntime_1 from "@webergency-utils/typechecker/runtime/serialize"' );
-        expect( printed ).toContain( '__tcRuntime_1.serializeString' );
-        expect( printed ).not.toMatch( /[^_]__tcRuntime\.serializeString/ );
+        expect( printed ).toContain( 'import { serializeString as __tc_serializeString_1 } from "@webergency-utils/typechecker/runtime/serialize"' );
+        expect( printed ).toContain( '__tc_serializeString_1(' );
     });
 
     it( 'should skip duplicate serializer and parser declarations', () =>

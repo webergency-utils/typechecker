@@ -768,6 +768,87 @@ function parseParseOptions(
     };
 }
 
+function mayUseSourceExtractors( optsArg: ts.Expression | undefined, checker: ts.TypeChecker ): boolean
+{
+    if( !optsArg ){ return false }
+
+    const unwrapped = unwrapExpression( optsArg );
+
+    if( isUndefinedLiteral( unwrapped )){ return false }
+
+    if( ts.isStringLiteral( unwrapped ) || ts.isNoSubstitutionTemplateLiteral( unwrapped )){ return false }
+
+    if( ts.isObjectLiteralExpression( unwrapped ))
+    {
+        for( const prop of unwrapped.properties )
+        {
+            if( ts.isSpreadAssignment( prop )){ return true }
+
+            if( !ts.isPropertyAssignment( prop ) && !ts.isShorthandPropertyAssignment( prop )){ continue }
+
+            const key = ts.isIdentifier( prop.name )
+                ? prop.name.text
+                : ( ts.isStringLiteral( prop.name ) ? prop.name.text : undefined );
+
+            if( key !== 'from' ){ continue }
+
+            if( ts.isShorthandPropertyAssignment( prop )){ return true }
+
+            const val = unwrapExpression( prop.initializer );
+
+            if( isUndefinedLiteral( val )){ continue }
+
+            if( ts.isArrowFunction( val ) || ts.isFunctionExpression( val )){ continue }
+
+            const extracted = extractStringValue( val, checker );
+
+            if( extracted !== undefined )
+            {
+                if( extracted === 'formData' || extracted === 'headers' ){ return true }
+
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    const extracted = extractStringValue( unwrapped, checker );
+
+    if( extracted !== undefined ){ return false }
+
+    return true;
+}
+
+function isCommonJsEmit( sourceFile: ts.SourceFile, program: ts.Program ): boolean
+{
+    const mod = program.getCompilerOptions().module;
+
+    if(
+        mod === ts.ModuleKind.CommonJS ||
+        mod === ts.ModuleKind.AMD ||
+        mod === ts.ModuleKind.UMD ||
+        mod === ts.ModuleKind.System
+    )
+    {
+        return true;
+    }
+
+    const implied = ( sourceFile as { impliedNodeFormat? : ts.ModuleKind }).impliedNodeFormat;
+
+    return implied === ts.ModuleKind.CommonJS;
+}
+
+function createSourcesRef(): ts.Expression
+{
+    return ts.factory.createPropertyAccessExpression(
+        ts.factory.createIdentifier( DOMAIN_SENTINELS.sources ),
+        ts.factory.createIdentifier( 'ALL_SOURCES' )
+    );
+}
+
 function parseJsonSchemaOptions(
     optsArg : ts.Expression | undefined,
     checker : ts.TypeChecker
@@ -847,6 +928,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
             const randomCache = new Map<string, ts.Expression>();
             const helperBindings = new Map<string, { importedName : string, decl : ts.ImportSpecifier }>();
             const helperNamespaces = new Map<string, ts.NamespaceImport>();
+            const rootImportsToPrune = new Set<ts.ImportDeclaration>();
             const hashByTypeId = new Map<number, string>();
 
             const getTypeHash = ( type: ts.Type ): string =>
@@ -877,6 +959,11 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                     : '';
 
                 if( !isTypecheckerImport( moduleName, sourceFile, checker, statement )){ continue }
+
+                if( !moduleName.includes( '/runtime' ))
+                {
+                    rootImportsToPrune.add( statement );
+                }
 
                 const bindings = statement.importClause?.namedBindings;
 
@@ -1072,6 +1159,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                             {
                                 const { unionResolution, needsRuntimeGuard } = parseUnionResolution( node.arguments[0], fnName, checker );
                                 const optionsArg = visitArgOrUndefined( node.arguments, 0, visitor );
+                                const needsSources = fnName === 'validator' || mayUseSourceExtractors( node.arguments[0], checker );
 
                                 if( needsRuntimeGuard )
                                 {
@@ -1098,14 +1186,20 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     if( fnName === 'validator' )
                                     {
                                         const guardRef = buildGuard( type, checker, guardCache, hash, customFns, unsupportedGuards );
-                                        const args = guardRef
-                                            ? [ selectedVal, optsIdent, guardRef ]
-                                            : [ selectedVal, optsIdent ];
+                                        const args: ts.Expression[] = [
+                                            selectedVal,
+                                            optsIdent,
+                                            guardRef ?? ts.factory.createIdentifier( 'undefined' ),
+                                            createSourcesRef()
+                                        ];
                                         bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, 'createValidator', args );
                                     }
                                     else
                                     {
-                                        bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, 'createStandardSchema', [ selectedVal, optsIdent ]);
+                                        const stdArgs = needsSources
+                                            ? [ selectedVal, optsIdent, createSourcesRef() ]
+                                            : [ selectedVal, optsIdent ];
+                                        bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, 'createStandardSchema', stdArgs );
                                     }
 
                                     const iife = ts.factory.createParenthesizedExpression(
@@ -1134,14 +1228,21 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                 if( fnName === 'validator' )
                                 {
                                     const guardRef = buildGuard( type, checker, guardCache, hash, customFns, unsupportedGuards );
-                                    const args = guardRef
-                                        ? [ validatorRef, optionsArg, guardRef ]
-                                        : [ validatorRef, optionsArg ];
+                                    const args: ts.Expression[] = [
+                                        validatorRef,
+                                        optionsArg,
+                                        guardRef ?? ts.factory.createIdentifier( 'undefined' ),
+                                        createSourcesRef()
+                                    ];
 
                                     return runtimeCall( DOMAIN_SENTINELS.validators, 'createValidator', args );
                                 }
 
-                                return runtimeCall( DOMAIN_SENTINELS.validators, 'createStandardSchema', [ validatorRef, optionsArg ]);
+                                const stdArgs = needsSources
+                                    ? [ validatorRef, optionsArg, createSourcesRef() ]
+                                    : [ validatorRef, optionsArg ];
+
+                                return runtimeCall( DOMAIN_SENTINELS.validators, 'createStandardSchema', stdArgs );
                             }
 
                             if( VALIDATION_FUNCTIONS.includes( fnName ))
@@ -1159,6 +1260,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                 }
 
                                 const { unionResolution, needsRuntimeGuard } = parseUnionResolution( node.arguments[1], fnName, checker );
+                                const needsSources = mayUseSourceExtractors( node.arguments[1], checker );
                                 const inputArg = visitArgOrUndefined( node.arguments, 0, visitor );
                                 const optionsArg = visitArgOrUndefined( node.arguments, 1, visitor );
 
@@ -1183,7 +1285,10 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                         ts.factory.createIdentifier( `__val_${declKey}` ),
                                         optsIdent
                                     );
-                                    const bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, fnName, [ selectedVal, valIdent, optsIdent ]);
+                                    const callArgs = needsSources
+                                        ? [ selectedVal, valIdent, optsIdent, createSourcesRef() ]
+                                        : [ selectedVal, valIdent, optsIdent ];
+                                    const bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, fnName, callArgs );
                                     const iife = ts.factory.createParenthesizedExpression(
                                         ts.factory.createArrowFunction(
                                             undefined,
@@ -1209,8 +1314,11 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                 }
 
                                 const validatorRef = ts.factory.createIdentifier( `__val_${valKey}` );
+                                const callArgs = needsSources
+                                    ? [ validatorRef, inputArg, optionsArg, createSourcesRef() ]
+                                    : [ validatorRef, inputArg, optionsArg ];
 
-                                return runtimeCall( DOMAIN_SENTINELS.validators, fnName, [ validatorRef, inputArg, optionsArg ]);
+                                return runtimeCall( DOMAIN_SENTINELS.validators, fnName, callArgs );
                             }
 
                             if( fnName === 'clone' || fnName === 'cloner' )
@@ -1277,7 +1385,9 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                 clonerCache,
                 prunerCache,
                 randomCache,
-                guardCache
+                guardCache,
+                rootImportsToPrune,
+                isCommonJsEmit( sourceFile, program )
             );
         };
     };

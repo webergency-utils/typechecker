@@ -19,8 +19,8 @@ describe( 'Nominal class types', () =>
                 const res = validate<Mailer>( null as any );
             ` );
 
-            expect( compiled ).toContain( 'validators.instanceOf(v, path, ctx, Mailer)' );
-            expect( compiled ).not.toContain( 'validators.object(' );
+            expect( compiled ).toContain( '__tc_vInstanceOf(v, path, ctx, Mailer)' );
+            expect( compiled ).not.toContain( '__tc_vObject(' );
         });
 
         it( 'should emit instanceof for a class property', () =>
@@ -32,7 +32,7 @@ describe( 'Nominal class types', () =>
                 const res = validate<Payload>({ mailer: null as any });
             ` );
 
-            expect( compiled ).toContain( 'validators.instanceOf(v, path, ctx, Mailer)' );
+            expect( compiled ).toContain( '__tc_vInstanceOf(v, path, ctx, Mailer)' );
         });
 
         it( 'should keep interfaces structural', () =>
@@ -43,8 +43,8 @@ describe( 'Nominal class types', () =>
                 const res = validate<User>({ id: 'a' });
             ` );
 
-            expect( compiled ).toContain( 'validators.object(' );
-            expect( compiled ).not.toContain( 'validators.instanceOf(' );
+            expect( compiled ).toContain( '__tc_vObject(' );
+            expect( compiled ).not.toContain( '__tc_vInstanceOf(' );
         });
 
         it( 'should keep type literals structural', () =>
@@ -55,8 +55,8 @@ describe( 'Nominal class types', () =>
                 const res = validate<User>({ id: 'a' });
             ` );
 
-            expect( compiled ).toContain( 'validators.object(' );
-            expect( compiled ).not.toContain( 'validators.instanceOf(' );
+            expect( compiled ).toContain( '__tc_vObject(' );
+            expect( compiled ).not.toContain( '__tc_vInstanceOf(' );
         });
 
         it( 'should emit distinct instanceof targets for two different classes', () =>
@@ -69,10 +69,10 @@ describe( 'Nominal class types', () =>
                 const b = validate<Logger>( null as any );
             ` );
 
-            expect( compiled ).toContain( 'validators.instanceOf(v, path, ctx, Mailer)' );
-            expect( compiled ).toContain( 'validators.instanceOf(v, path, ctx, Logger)' );
+            expect( compiled ).toContain( '__tc_vInstanceOf(v, path, ctx, Mailer)' );
+            expect( compiled ).toContain( '__tc_vInstanceOf(v, path, ctx, Logger)' );
 
-            const ids = [...compiled.matchAll( /const (__val_[0-9a-f]+) =[\s\S]*?instanceOf\(v, path, ctx, (Mailer|Logger)\)/g )];
+            const ids = [...compiled.matchAll( /const (__val_[0-9a-f]+) =[\s\S]*?__tc_vInstanceOf\(v, path, ctx, (Mailer|Logger)\)/g )];
 
             expect( ids ).toHaveLength( 2 );
             expect( ids[0][1]).not.toBe( ids[1][1]);
@@ -106,7 +106,7 @@ describe( 'Nominal class types', () =>
             }, 'temp_class_import_emit' );
 
             expect( output ).toMatch( /Mailer as __tc_fn_Mailer/ );
-            expect( output ).toContain( 'validators.instanceOf(v, path, ctx, __tc_fn_Mailer)' );
+            expect( output ).toContain( '__tc_vInstanceOf(v, path, ctx, __tc_fn_Mailer)' );
         });
     });
 

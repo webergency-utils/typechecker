@@ -84,12 +84,18 @@ describe( 'Validators', () =>
             expect( validators.number( 123, 'path', ctx )).toBe( 123 );
             expect( ctx.success ).toBe( true );
 
-            expect( validators.number( Infinity, 'path', ctx )).toBe( Infinity );
-            expect( ctx.success ).toBe( true );
+            validators.number( Infinity, 'path', ctx );
+            expect( ctx.success ).toBe( false );
+            expect( ctx.errors[0]).toEqual({ path : 'path', error : 'Type<number>', value : Infinity });
 
-            expect( validators.number( -Infinity, 'path', ctx )).toBe( -Infinity );
-            expect( ctx.success ).toBe( true );
+            ctx.success = true;
+            ctx.errors = [];
+            validators.number( -Infinity, 'path', ctx );
+            expect( ctx.success ).toBe( false );
+            expect( ctx.errors[0]).toEqual({ path : 'path', error : 'Type<number>', value : -Infinity });
 
+            ctx.success = true;
+            ctx.errors = [];
             validators.number( NaN, 'path', ctx );
             expect( ctx.success ).toBe( false );
             expect( ctx.errors[0]).toEqual({ path : 'path', error : 'Type<number>', value : NaN });

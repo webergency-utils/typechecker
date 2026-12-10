@@ -5,11 +5,15 @@ import
 }
     from './path.js';
 import { createSafeRegex, testRegex } from './regex.js';
+import { deepEqual } from './deep-equal.js';
+import { ALL_SOURCES } from './sources.js';
 import
 {
+    assert as runAssert,
+    assertGuard as runAssertGuard,
     assignOwnProperties,
     commitContainer,
-    deepEqual,
+    is as runIs,
     isPlainObject,
     report,
     setOwnProperty,
@@ -17,14 +21,20 @@ import
     toStandardSchemaIssues,
     validate,
     validators,
+    type AssertGuardOptions,
+    type AssertOptions,
     type CompiledSchema,
+    type GuardOptions,
+    type IValidation,
     type IValidationError,
     type JsonSchema,
     type JsonSchemaObject,
     type SchemaAnnotationFrame,
     type SchemaValidator,
     type StandardSchemaV1,
-    type ValidationContext
+    type ValidationContext,
+    type ValidationMode,
+    type ValidationOptions
 }
     from './validators.js';
 
@@ -2372,7 +2382,7 @@ export function compileSchema<T = unknown>(
             vendor  : 'webergency-typechecker',
             validate( value: unknown ): StandardSchemaV1.Result<unknown>
             {
-                const res = validate( compiled, value );
+                const res = validate( compiled, value, undefined, ALL_SOURCES );
 
                 if( res.success )
                 {
@@ -2388,4 +2398,28 @@ export function compileSchema<T = unknown>(
     });
 
     return compiled as CompiledSchema<T>;
+}
+
+/** Schema type-predicate. Mutates in place; root-level coercion that replaces the value fails. */
+export function isSchema<T = unknown>( schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | GuardOptions ): input is T
+{
+    return runIs( getOrCompileSchema( schema ), input, options, ALL_SOURCES );
+}
+
+/** Validates `input` against a JSON Schema value and returns the (possibly coerced) data. */
+export function assertSchema<T = unknown>( schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | AssertOptions ): T
+{
+    return runAssert( getOrCompileSchema( schema ), input, options, ALL_SOURCES );
+}
+
+/** Schema assertion guard. Mutates in place; root-level coercion that replaces the value throws. */
+export function assertGuardSchema<T = unknown>( schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | AssertGuardOptions ): asserts input is T
+{
+    runAssertGuard( getOrCompileSchema( schema ), input, options, ALL_SOURCES );
+}
+
+/** Validates `input` against a JSON Schema value. */
+export function validateSchema<T = unknown>( schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | ValidationOptions ): IValidation<T>
+{
+    return validate( getOrCompileSchema( schema ), input, options, ALL_SOURCES );
 }

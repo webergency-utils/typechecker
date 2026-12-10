@@ -8,14 +8,17 @@ import
     validate,
     deepEqual,
     commitContainer,
-    assignBracketPair,
-    extractHeadersObject,
-    MAX_BRACKET_KEYS,
     redactSecretText,
     isMinDateValid,
     type ValidationContext
 }
     from '../src/runtime/validators.js';
+import {
+    assignBracketPair,
+    extractHeadersObject,
+    MAX_BRACKET_KEYS,
+    ALL_SOURCES
+} from '../src/runtime/sources.js';
 import { isSafeRegexSource, createSafeRegex, getCachedPattern } from '../src/runtime/regex.js';
 import { cloneAny, cloneBuffer, cloneBinary, cloneFile, cloneClassInstance } from '../src/runtime/clone-runtime.js';
 import { formatCasing, convertPropertyCasing } from '../src/runtime/casing.js';
@@ -461,18 +464,18 @@ describe( 'Runtime security, crash, and performance hardening pass', () =>
             const fd = new FormData();
             fd.append( 'a', 'hello' );
             fd.append( 'b', 'world' );
-            const rootCtx = makeCtx({ from : 'formData', root : fd });
+            const rootCtx = makeCtx({ from : 'formData', root : fd, _sources : ALL_SOURCES });
             let observedRoot: any;
 
             const outerRoot = { nested : fd };
-            const nestedFdCtx = makeCtx({ from : 'formData', root : outerRoot });
+            const nestedFdCtx = makeCtx({ from : 'formData', root : outerRoot, _sources : ALL_SOURCES });
 
             const hdrs = new Headers({ 'x-foo' : 'bar' });
-            const rootHdrCtx = makeCtx({ from : 'headers', root : hdrs });
+            const rootHdrCtx = makeCtx({ from : 'headers', root : hdrs, _sources : ALL_SOURCES });
             let observedHdrRoot: any;
 
             const nestedHdrRoot = { nested : hdrs };
-            const nestedHdrCtx = makeCtx({ from : 'headers', root : nestedHdrRoot });
+            const nestedHdrCtx = makeCtx({ from : 'headers', root : nestedHdrRoot, _sources : ALL_SOURCES });
 
             // Act
             validators.record( fd, '', rootCtx, ( val: any, _p: string, c: ValidationContext ) =>

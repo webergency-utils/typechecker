@@ -678,7 +678,7 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
     }
     else if( flags & ts.TypeFlags.Number )
     {
-        result = `( typeof ${varExpr} === 'number' && !Number.isNaN( ${varExpr} ) )`;
+        result = `( typeof ${varExpr} === 'number' && Number.isFinite( ${varExpr} ) )`;
     }
     else if( flags & ts.TypeFlags.BigInt )
     {
@@ -826,7 +826,7 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
         }
         else if( members.length === 0 )
         {
-            result = `( typeof ${varExpr} === 'number' && !Number.isNaN( ${varExpr} ) )`;
+            result = `( typeof ${varExpr} === 'number' && Number.isFinite( ${varExpr} ) )`;
         }
         else
         {

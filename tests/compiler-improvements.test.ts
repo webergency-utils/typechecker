@@ -10,7 +10,8 @@ import {
     tryGetConstantValue,
     collectStaticConstraintDiagnostics
 } from '../src/engine/staticAsserts.js';
-import { isSchema, validate } from '../src/index.js';
+import { validate } from '../src/index.js';
+import { isSchema } from '../src/runtime/schema-compiler.js';
 
 const tempDirs: string[] = [];
 
@@ -293,8 +294,8 @@ describe( 'Compiler, Engine & Language Service Improvements', () =>
         }, 'tagged_unions' );
 
         // Verify O(1) taggedUnion dispatch was emitted rather than linear union fallback
-        expect( printed ).toContain( 'validators.taggedUnion' );
-        expect( printed ).toContain( 'validators.nullish' );
+        expect( printed ).toContain( '__tc_vTaggedUnion' );
+        expect( printed ).toContain( '__tc_vNullish' );
 
         const mod = await import( pathToFileURL( jsPath ).href );
 

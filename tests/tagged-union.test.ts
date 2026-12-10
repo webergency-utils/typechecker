@@ -31,7 +31,7 @@ describe( 'Tagged unions', () =>
                 'Circle | Square'
             );
 
-            expect( compiled ).toContain( 'validators.taggedUnion(v, path, ctx, "kind", byTag' );
+            expect( compiled ).toContain( '__tc_vTaggedUnion(v, path, ctx, "kind", byTag' );
             expect( compiled ).toContain( '"circle"' );
             expect( compiled ).toContain( '"square"' );
         });
@@ -45,7 +45,7 @@ describe( 'Tagged unions', () =>
             );
 
             // The Map is applied to the outer arrow rather than constructed inside the validating one.
-            expect( compiled ).toMatch( /\(byTag => \(v, path, ctx\) => validators\.taggedUnion/ );
+            expect( compiled ).toMatch( /\(byTag => \(v, path, ctx\) => __tc_vTaggedUnion/ );
             expect( compiled ).toMatch( /\)\)\(new Map\(/ );
         });
 
@@ -57,7 +57,7 @@ describe( 'Tagged unions', () =>
                 'One | Two'
             );
 
-            expect( compiled ).toContain( 'validators.taggedUnion(v, path, ctx, "code", byTag' );
+            expect( compiled ).toContain( '__tc_vTaggedUnion(v, path, ctx, "code", byTag' );
         });
 
         it( 'should fall back to a plain union without a shared discriminant', () =>
@@ -68,7 +68,7 @@ describe( 'Tagged unions', () =>
                 'A | B'
             );
 
-            expect( compiled ).toContain( 'validators.union(' );
+            expect( compiled ).toContain( '__tc_vUnion(' );
             expect( compiled ).not.toContain( 'taggedUnion' );
         });
 

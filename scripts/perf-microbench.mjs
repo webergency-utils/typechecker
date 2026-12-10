@@ -1,4 +1,5 @@
-import { validators, is, validate, extractFormDataObject, extractHeadersObject } from '../dist/runtime/validators.js';
+import { validators, is, validate } from '../dist/runtime/validators.js';
+import { extractFormDataObject, extractHeadersObject } from '../dist/runtime/sources.js';
 import { compileSchema, getOrCompileSchema } from '../dist/runtime/schema-compiler.js';
 import { parseUnion, expectNumber, expectObject, ParseError } from '../dist/runtime/parse-runtime.js';
 import { serializeUnion, checkPlainObject, SerializationError } from '../dist/runtime/serializer-runtime.js';

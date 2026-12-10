@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { validate } from '../src/runtime/validators.js';
 import {
+    getOrCompileSchema,
     validateSchema,
     assertSchema,
     assertGuardSchema,
     isSchema
-} from '../src/index.js';
-import { validate } from '../src/runtime/validators.js';
-import { getOrCompileSchema } from '../src/runtime/schema-compiler.js';
+} from '../src/runtime/schema-compiler.js';
 
 describe( 'JSON Schema portability coverage', () =>
 {

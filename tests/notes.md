@@ -4,7 +4,7 @@
 - Tests must be executed using Vitest.
 - Always isolate tests using beforeEach/afterEach and avoid shared states across tests.
 - Keep tests clean and well-structured following the AAA (Arrange, Act, Assert) pattern.
-- `number` accepts Infinity/-Infinity but rejects NaN (`Number.isNaN`).
+- `number` rejects `NaN`, `Infinity`, and `-Infinity` (`Number.isFinite`).
 - `is` / `assertGuard` always mutate. `from` is allowed for in-place nested coercion; root replacement (`res !== input`, e.g. primitive `"42"`→`42`) fails the guard (`false` / normal type error). Use `assert` / `validate` when you need a new root value.
 - Object/record validators accept **record-like** values: anything with `typeof === 'object'` that is not an exotic (`Date`, `Map`, `Set`, `RegExp`, arrays, `Buffer`, typed arrays). That includes plain objects, null-proto objects, `process.env`, and class instances used as property bags. Unknown own keys (including function-valued ones) still follow `strict` / `strip` / `relaxed`. Default `mutate: false` copies into a new shell, so validating `process.env` does not write onto it.
 - Plain-object guards reject `Buffer`, `ArrayBuffer`, and typed-array views; null-prototype objects are accepted.

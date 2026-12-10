@@ -24,25 +24,25 @@ describe( 'Nullable unions', () =>
     {
         it( 'should emit optional for T | undefined', () =>
         {
-            expect( compileType( 'number | undefined' )).toContain( 'validators.optional(v, path, ctx,' );
+            expect( compileType( 'number | undefined' )).toContain( '__tc_vOptional(v, path, ctx,' );
         });
 
         it( 'should emit nullable for T | null', () =>
         {
-            expect( compileType( 'number | null' )).toContain( 'validators.nullable(v, path, ctx,' );
+            expect( compileType( 'number | null' )).toContain( '__tc_vNullable(v, path, ctx,' );
         });
 
         it( 'should emit nullish for T | null | undefined', () =>
         {
-            expect( compileType( 'number | null | undefined' )).toContain( 'validators.nullish(v, path, ctx,' );
+            expect( compileType( 'number | null | undefined' )).toContain( '__tc_vNullish(v, path, ctx,' );
         });
 
         it( 'should keep the generic union for two real arms', () =>
         {
             const compiled = compileType( 'string | number' );
 
-            expect( compiled ).toContain( 'validators.union(' );
-            expect( compiled ).not.toContain( 'validators.optional(' );
+            expect( compiled ).toContain( '__tc_vUnion(' );
+            expect( compiled ).not.toContain( '__tc_vOptional(' );
         });
 
         it( 'should keep the generic union for boolean | undefined', () =>
@@ -50,14 +50,14 @@ describe( 'Nullable unions', () =>
             // `boolean` reaches the resolver as `true | false`, leaving two real arms.
             const compiled = compileType( 'boolean | undefined' );
 
-            expect( compiled ).toContain( 'validators.union(' );
+            expect( compiled ).toContain( '__tc_vUnion(' );
         });
 
         it( 'should emit nullable for an object arm', () =>
         {
             const compiled = compileType( '{ a: string } | null' );
 
-            expect( compiled ).toContain( 'validators.nullable(v, path, ctx,' );
+            expect( compiled ).toContain( '__tc_vNullable(v, path, ctx,' );
         });
     });
 

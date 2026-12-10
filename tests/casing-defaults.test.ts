@@ -190,7 +190,8 @@ describe( 'Casing + Defaults + original optionality', () =>
             const mod = await emitAndImport<{
                 load : ( env: Record<string, unknown> ) => any
             }>( `
-                import { assert, tag, convertPropertyCasing } from '../src/index.js';
+                import { assert, tag } from '../src/index.js';
+                import { convertPropertyCasing } from '../src/runtime/casing.js';
                 type AppConfigSchema = {
                     TENANT_ID: string;
                     CLIENT_ID: string;
@@ -239,8 +240,9 @@ describe( 'Casing + Defaults + original optionality', () =>
             }>( `
                 import {
                     assert, tag, Minimum, Range,
-                    ResolveDefaults, ConvertPropertyCasing, convertPropertyCasing
+                    ResolveDefaults, ConvertPropertyCasing
                 } from '../src/index.js';
+                import { convertPropertyCasing } from '../src/runtime/casing.js';
                 type PollerConfigSchema = {
                     MAILBOX_ADDRESS: string;
                     POLL_INTERVAL_MS?: number & Minimum<0> & tag.Default<60000>;
@@ -366,7 +368,8 @@ describe( 'Casing + Defaults + original optionality', () =>
             const mod = await emitAndImport<{
                 load : ( env: Record<string, unknown> ) => any
             }>( `
-                import { assert, tag, convertPropertyCasing } from '../src/index.js';
+                import { assert, tag } from '../src/index.js';
+                import { convertPropertyCasing } from '../src/runtime/casing.js';
                 type Schema = {
                     TENANT_ID: string;
                     MAX_RETRIES: number & tag.Default<5>;

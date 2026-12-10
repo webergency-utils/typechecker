@@ -27,6 +27,10 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
             'dist/unplugin.cjs',
             'dist/unplugin.d.ts',
             'dist/unplugin.d.cts',
+            'dist/vite.js',
+            'dist/vite.cjs',
+            'dist/vite.d.ts',
+            'dist/vite.d.cts',
             'dist/runtime/index.js',
             'dist/runtime/index.cjs',
             'dist/runtime/validators.js',
@@ -59,7 +63,7 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
         expect( typeof indexCjs.validate ).toBe( 'function' );
         expect( typeof indexCjs.is ).toBe( 'function' );
         expect( typeof indexCjs.assert ).toBe( 'function' );
-        expect( typeof indexCjs.compileSchema ).toBe( 'function' );
+        expect( indexCjs.compileSchema ).toBeUndefined();
         expect( indexCjs.validators ).toBeUndefined();
         expect( indexCjs.extractFormDataObject ).toBeUndefined();
     });
@@ -87,7 +91,7 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
         expect( typeof indexEsm.validate ).toBe( 'function' );
         expect( typeof indexEsm.is ).toBe( 'function' );
         expect( typeof indexEsm.assert ).toBe( 'function' );
-        expect( typeof indexEsm.compileSchema ).toBe( 'function' );
+        expect( indexEsm.compileSchema ).toBeUndefined();
         expect( indexEsm.validators ).toBeUndefined();
         expect( indexEsm.extractFormDataObject ).toBeUndefined();
     });
@@ -173,16 +177,16 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
         const unpluginEsm = await import( path.resolve( './dist/unplugin.js' ));
         const pluginEsm = await import( path.resolve( './dist/plugin.js' ));
 
-        // Assert (ESM)
-        expect( indexEsm.ParseError ).toBe( runtimeEsm.ParseError );
+        // Assert (ESM) — root index is macro-only; runtime subpaths share singleton identities
+        expect( indexEsm.ParseError ).toBeUndefined();
         expect( runtimeEsm.ParseError ).toBe( parseEsm.ParseError );
-        expect( indexEsm.SerializationError ).toBe( runtimeEsm.SerializationError );
+        expect( indexEsm.SerializationError ).toBeUndefined();
         expect( runtimeEsm.SerializationError ).toBe( serEsm.SerializationError );
-        expect( indexEsm.ZodLikeError ).toBe( runtimeEsm.ZodLikeError );
+        expect( indexEsm.ZodLikeError ).toBeUndefined();
         expect( runtimeEsm.ZodLikeError ).toBe( valEsm.ZodLikeError );
         expect( indexEsm.validators ).toBeUndefined();
         expect( runtimeEsm.validators ).toBe( valEsm.validators );
-        expect( indexEsm.compileSchema ).toBe( scEsm.compileSchema );
+        expect( indexEsm.compileSchema ).toBeUndefined();
         expect( runtimeEsm.compileSchema ).toBe( scEsm.compileSchema );
         expect( valEsm.compileSchema ).toBeUndefined();
         expect( typeof unpluginEsm.typecheckerVite ).toBe( 'function' );
@@ -198,15 +202,15 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
         const unpluginCjs = require( path.resolve( './dist/unplugin.cjs' ));
 
         // Assert (CJS)
-        expect( indexCjs.ParseError ).toBe( runtimeCjs.ParseError );
+        expect( indexCjs.ParseError ).toBeUndefined();
         expect( runtimeCjs.ParseError ).toBe( parseCjs.ParseError );
-        expect( indexCjs.SerializationError ).toBe( runtimeCjs.SerializationError );
+        expect( indexCjs.SerializationError ).toBeUndefined();
         expect( runtimeCjs.SerializationError ).toBe( serCjs.SerializationError );
-        expect( indexCjs.ZodLikeError ).toBe( runtimeCjs.ZodLikeError );
+        expect( indexCjs.ZodLikeError ).toBeUndefined();
         expect( runtimeCjs.ZodLikeError ).toBe( valCjs.ZodLikeError );
         expect( indexCjs.validators ).toBeUndefined();
         expect( runtimeCjs.validators ).toBe( valCjs.validators );
-        expect( indexCjs.compileSchema ).toBe( scCjs.compileSchema );
+        expect( indexCjs.compileSchema ).toBeUndefined();
         expect( runtimeCjs.compileSchema ).toBe( scCjs.compileSchema );
         expect( valCjs.compileSchema ).toBeUndefined();
         expect( typeof unpluginCjs.typecheckerVite ).toBe( 'function' );
@@ -216,7 +220,9 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
     {
         // Arrange
         const code = `
-            import { parse, stringify, ParseError, SerializationError } from '../src/index.js';
+            import { parse, stringify } from '../src/index.js';
+            import { ParseError } from '../src/runtime/parse-runtime.js';
+            import { SerializationError } from '../src/runtime/serializer-runtime.js';
 
             export interface Item { id: number; }
 
@@ -254,5 +260,31 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
         expect( esmMod.isSerializationErrorInstance({ id : 'bad' })).toBe( true );
         expect( cjsMod.isParseErrorInstance( '{"id":"bad"}' )).toBe( true );
         expect( cjsMod.isSerializationErrorInstance({ id : 'bad' })).toBe( true );
+    });
+
+    it( 'should narrow ./vite subpath to export only typecheckerVite and default in both ESM and CJS', async () =>
+    {
+        const viteEsm = await import( path.resolve( './dist/vite.js' ));
+        const unpluginEsm = await import( path.resolve( './dist/unplugin.js' ));
+
+        expect( Object.keys( viteEsm ).sort()).toEqual([ 'default', 'typecheckerVite' ]);
+        expect( typeof viteEsm.typecheckerVite ).toBe( 'function' );
+        expect( viteEsm.default ).toBe( viteEsm.typecheckerVite );
+        expect( viteEsm.typecheckerVite ).toBe( unpluginEsm.typecheckerVite );
+        expect(( viteEsm as any ).typecheckerRollup ).toBeUndefined();
+        expect(( viteEsm as any ).typecheckerWebpack ).toBeUndefined();
+        expect(( viteEsm as any ).typecheckerEsbuild ).toBeUndefined();
+        expect(( viteEsm as any ).typecheckerPlugin ).toBeUndefined();
+
+        const viteCjs = require( path.resolve( './dist/vite.cjs' ));
+        const unpluginCjs = require( path.resolve( './dist/unplugin.cjs' ));
+
+        expect( typeof viteCjs ).toBe( 'function' );
+        expect( viteCjs.typecheckerVite ).toBe( unpluginCjs.typecheckerVite );
+        expect( viteCjs.default ).toBe( viteCjs.typecheckerVite );
+        expect( viteCjs.typecheckerRollup ).toBeUndefined();
+        expect( viteCjs.typecheckerWebpack ).toBeUndefined();
+        expect( viteCjs.typecheckerEsbuild ).toBeUndefined();
+        expect( viteCjs.typecheckerPlugin ).toBeUndefined();
     });
 });

@@ -544,7 +544,7 @@ describe( 'Parse', () =>
 
             expect( code ).toContain( 'addPrefix' );
             expect( code ).toContain( 'startsWithWeb' );
-            expect( code ).toContain( '__tcRuntime.validators.custom' );
+            expect( code ).toContain( '__tc_vCustom' );
         });
 
         it( 'compiles JSON modes and nested arrays', () =>
@@ -583,11 +583,11 @@ describe( 'Parse', () =>
                 interface SearchQuery { page: number; active: boolean; tag?: string }
                 export function run( qs: string ) { return parse<SearchQuery>( qs, { from: 'query', mode: 'strict' } ); }
             ` );
-            expect( code ).toContain( '__tcRuntime.parseQueryString' );
+            expect( code ).toContain( '__tc_parseQueryString' );
             expect( code ).not.toContain( 'stripQueryPrefix' );
-            expect( code ).toContain( '__tcRuntime.expectString' );
-            expect( code ).toContain( '__tcRuntime.coerceNumber' );
-            expect( code ).toContain( '__tcRuntime.coerceBoolean' );
+            expect( code ).toContain( '__tc_expectString' );
+            expect( code ).toContain( '__tc_coerceNumber' );
+            expect( code ).toContain( '__tc_coerceBoolean' );
             expect( code ).not.toContain( 'URLSearchParams' );
             expect( code ).not.toContain( '[=%&]' );
 
@@ -606,9 +606,9 @@ describe( 'Parse', () =>
                 export function asNumber( v: string ) { return parse<number>( v, { from: 'string' } ); }
                 export function asBool( v: string ) { return parse<boolean>( v, { from: 'string' } ); }
             ` );
-            expect( code ).toContain( '__tcRuntime.expectString' );
-            expect( code ).toContain( '__tcRuntime.coerceNumber' );
-            expect( code ).toContain( '__tcRuntime.coerceBoolean' );
+            expect( code ).toContain( '__tc_expectString' );
+            expect( code ).toContain( '__tc_coerceNumber' );
+            expect( code ).toContain( '__tc_coerceBoolean' );
             expect( code ).not.toContain( 'parseQueryString' );
 
             expect(() => compile( `
@@ -625,8 +625,8 @@ describe( 'Parse', () =>
                 interface FileMeta { createdAt: Date; blob: Buffer }
                 export function run( json: string ) { return parse<FileMeta>( json ); }
             ` );
-            expect( code ).toContain( '__tcRuntime.coerceDate' );
-            expect( code ).toContain( '__tcRuntime.coerceBuffer' );
+            expect( code ).toContain( '__tc_coerceDate' );
+            expect( code ).toContain( '__tc_coerceBuffer' );
         });
     });
 
@@ -834,20 +834,46 @@ describe( 'Parse', () =>
             expect(() => mod.parseRow( JSON.stringify({ code : 'abc', key : 'bad' }))).toThrow( /Custom/ );
         });
 
-        it( 'rejects Infinity from query numbers; JSON text cannot carry Infinity', async() =>
+        it( 'rejects Infinity and -Infinity across parse, is, and validate (including overflowing JSON exponents)', async() =>
         {
             const mod = await emitAndImport<{
-                parseQ : ( v: unknown ) => any
-                parseJ : ( v: unknown ) => any
+                parseQ   : ( v: unknown ) => any
+                parseJ   : ( v: unknown ) => any
+                parseNum : ( v: unknown ) => any
+                isNum    : ( v: unknown ) => boolean
+                valNum   : ( v: unknown ) => any
             }>( `
-                import { parse } from '../src/index.js';
+                import { parse, is, validate } from '../src/index.js';
                 export const parseQ = ( v: unknown ) => parse<{ n: number }>( v, { from: 'query' } );
                 export const parseJ = ( v: unknown ) => parse<{ n: number }>( v );
+                export const parseNum = ( v: unknown ) => parse<number>( v );
+                export const isNum = ( v: unknown ) => is<number>( v );
+                export const valNum = ( v: unknown ) => validate<number>( v );
             `, 'temp_parse_e2e_nan' );
 
             expect(() => mod.parseQ( 'n=Infinity' )).toThrow( /number/ );
+            expect(() => mod.parseQ( 'n=-Infinity' )).toThrow( /number/ );
             expect( JSON.stringify({ n : Infinity })).toBe( '{"n":null}' );
             expect(() => mod.parseJ( '{"n":null}' )).toThrow( /number/ );
+            expect(() => mod.parseJ( '{"n":1e309}' )).toThrow( /number/ );
+            expect(() => mod.parseJ( '{"n":-1e309}' )).toThrow( /number/ );
+            expect(() => mod.parseNum( '1e309' )).toThrow( /number/ );
+            expect(() => mod.parseNum( '-1e309' )).toThrow( /number/ );
+            expect( mod.parseNum( '42' )).toBe( 42 );
+            expect(() => expectNumber( Infinity, 'n' )).toThrow( ParseError );
+            expect(() => expectNumber( -Infinity, 'n' )).toThrow( ParseError );
+            expect(() => coerceNumber( Infinity, 'n' )).toThrow( ParseError );
+            expect(() => coerceNumber( -Infinity, 'n' )).toThrow( ParseError );
+
+            expect( mod.isNum( 42 )).toBe( true );
+            expect( mod.isNum( Infinity )).toBe( false );
+            expect( mod.isNum( -Infinity )).toBe( false );
+            expect( mod.isNum( NaN )).toBe( false );
+
+            expect( mod.valNum( 42 ).success ).toBe( true );
+            expect( mod.valNum( Infinity ).success ).toBe( false );
+            expect( mod.valNum( -Infinity ).success ).toBe( false );
+            expect( mod.valNum( NaN ).success ).toBe( false );
         });
 
         it( 'passes through any and unknown after json/query decode', async() =>

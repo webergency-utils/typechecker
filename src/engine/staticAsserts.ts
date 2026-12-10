@@ -3,11 +3,11 @@ import * as path from 'path';
 import ts from 'typescript';
 import {
     formatConstraintMessage,
-    hasUniqueItems,
-    isFormatValid,
     isMultipleOfNumber,
     splitStringValue
 } from '../runtime/validators.js';
+import { isFormatValid } from '../runtime/formats.js';
+import { hasUniqueItems } from '../runtime/deep-equal.js';
 import { isSafeRegexSource } from '../runtime/regex.js';
 import { TagName } from './tagKeys.js';
 import {

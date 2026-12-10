@@ -3,24 +3,27 @@ import ts from 'typescript';
 import * as path from 'path';
 import { emitAndImport } from './helpers/compile.js';
 import {
-    compileSchema,
-    getOrCompileSchema,
     validator as rawValidatorMacro,
-    safeSerialize as rawSafeSerializeMacro,
-    SerializationError,
-    convertPropertyCasing,
-    validateSchema,
-    isSchema
+    safeSerialize as rawSafeSerializeMacro
 } from '../src/index.js';
 import {
     safeSerialize as runtimeSafeSerialize,
+    SerializationError,
     serializeUrl,
     serializeQueryUrl,
     appendQueryAny
 } from '../src/runtime/serializer-runtime.js';
+import { convertPropertyCasing } from '../src/runtime/casing.js';
 import { coerceUrl, parseMap } from '../src/runtime/parse-runtime.js';
 import { createValidator, deepEqual, validators, type ValidationContext } from '../src/runtime/validators.js';
-import { compileSchema as subCompileSchema, getOrCompileSchema as subGetOrCompileSchema } from '../src/runtime/schema-compiler.js';
+import {
+    compileSchema,
+    getOrCompileSchema,
+    validateSchema,
+    isSchema,
+    compileSchema as subCompileSchema,
+    getOrCompileSchema as subGetOrCompileSchema
+} from '../src/runtime/schema-compiler.js';
 import { resolveTypeIr } from '../src/engine/type-ir.js';
 import {
     shouldTransformFile,

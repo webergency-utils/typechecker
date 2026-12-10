@@ -294,7 +294,7 @@ describe( 'Serializer & Stringify', () =>
 
             expect( code ).toContain( '@webergency-utils/typechecker/runtime' );
             expect( code ).toContain( '__ser_' );
-            expect( code ).toContain( '__tcRuntime.serializeString' );
+            expect( code ).toContain( '__tc_serializeString' );
             expect( code ).toContain( 'Type<Object>' );
         });
 
@@ -331,9 +331,9 @@ describe( 'Serializer & Stringify', () =>
                 interface Cart { items: Item[]; createdAt: Date; blob: Buffer }
                 export function run( c: Cart ) { return stringify<Cart>( c ); }
             ` );
-            expect( nested ).toContain( '__tcRuntime.serializeArray' );
-            expect( nested ).toContain( '__tcRuntime.serializeDate' );
-            expect( nested ).toContain( '__tcRuntime.serializeBuffer' );
+            expect( nested ).toContain( '__tc_serializeArray' );
+            expect( nested ).toContain( '__tc_serializeDate' );
+            expect( nested ).toContain( '__tc_serializeBuffer' );
 
             const union = compile( `
                 import { stringify } from './src/index.js';

@@ -40,6 +40,46 @@
         "default": "./dist/runtime/validators.cjs"
       }
     },
+    "./runtime/errors": {
+      "import": {
+        "types": "./dist/runtime/errors.d.ts",
+        "default": "./dist/runtime/errors.js"
+      },
+      "require": {
+        "types": "./dist/runtime/errors.d.cts",
+        "default": "./dist/runtime/errors.cjs"
+      }
+    },
+    "./runtime/formats": {
+      "import": {
+        "types": "./dist/runtime/formats.d.ts",
+        "default": "./dist/runtime/formats.js"
+      },
+      "require": {
+        "types": "./dist/runtime/formats.d.cts",
+        "default": "./dist/runtime/formats.cjs"
+      }
+    },
+    "./runtime/sources": {
+      "import": {
+        "types": "./dist/runtime/sources.d.ts",
+        "default": "./dist/runtime/sources.js"
+      },
+      "require": {
+        "types": "./dist/runtime/sources.d.cts",
+        "default": "./dist/runtime/sources.cjs"
+      }
+    },
+    "./runtime/deep-equal": {
+      "import": {
+        "types": "./dist/runtime/deep-equal.d.ts",
+        "default": "./dist/runtime/deep-equal.js"
+      },
+      "require": {
+        "types": "./dist/runtime/deep-equal.d.cts",
+        "default": "./dist/runtime/deep-equal.cjs"
+      }
+    },
     "./runtime/schema-compiler": {
       "import": {
         "types": "./dist/runtime/schema-compiler.d.ts",
@@ -162,12 +202,12 @@
     },
     "./vite": {
       "import": {
-        "types": "./dist/unplugin.d.ts",
-        "default": "./dist/unplugin.js"
+        "types": "./dist/vite.d.ts",
+        "default": "./dist/vite.js"
       },
       "require": {
-        "types": "./dist/unplugin.d.cts",
-        "default": "./dist/unplugin.cjs"
+        "types": "./dist/vite.d.cts",
+        "default": "./dist/vite.cjs"
       }
     },
     "./rollup": {

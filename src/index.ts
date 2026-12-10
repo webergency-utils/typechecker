@@ -1,23 +1,4 @@
-import { ResolveDefaults, ParseOutput, SerializeInput } from './runtime/tags.js';
-import { getOrCompileSchema, compileSchema } from './runtime/schema-compiler.js';
-import {
-    is as runIs,
-    assert as runAssert,
-    assertGuard as runAssertGuard,
-    validate as runValidate,
-    validateAsync,
-    groupErrorsByPath,
-    formatValidationErrors,
-    registerFormat,
-    unregisterFormat,
-    hasFormat,
-    clearCustomFormats,
-    toZodIssues,
-    ZodLikeError,
-    toStandardSchemaIssues
-} from './runtime/validators.js';
-import { ParseError, parseAsync } from './runtime/parse-runtime.js';
-import { SerializationError } from './runtime/serializer-runtime.js';
+import type { ResolveDefaults, ParseOutput, SerializeInput } from './runtime/tags.js';
 import type {
     IValidation,
     IValidationSuccess,
@@ -70,6 +51,7 @@ import type { CompiledCloner, CompiledPruner } from './runtime/clone-runtime.js'
 import type { CompiledRandomGenerator, Rng } from './runtime/random-runtime.js';
 import type { JsonReviver, JsonReplacer, TransformFn, TransformContext } from './runtime/transform.js';
 import type { CasingFormat } from './runtime/casing.js';
+export type * from './runtime/casing.js';
 
 const TRANSFORMER_MISSING =
     'Typechecker transformer was not applied. Register { "transform": "@webergency-utils/typechecker/transformer" } in tsconfig plugins (requires ts-patch), or configure the built-in bundler plugin (@webergency-utils/typechecker/vite, /rollup, /webpack, or /esbuild).';
@@ -115,48 +97,6 @@ export function validator<T>( _options?: ValidationMode | ValidationOptions ): C
 {
     throw new Error( TRANSFORMER_MISSING );
 }
-
-/** Schema type-predicate. Mutates in place; root-level coercion that replaces the value fails. */
-export function isSchema<T = unknown>( schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | GuardOptions ): input is T
-{
-    return runIs( getOrCompileSchema( schema ), input, options );
-}
-
-/** Validates `input` against a JSON Schema value and returns the (possibly coerced) data. */
-export function assertSchema<T = unknown>( schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | AssertOptions ): T
-{
-    return runAssert( getOrCompileSchema( schema ), input, options );
-}
-
-/** Schema assertion guard. Mutates in place; root-level coercion that replaces the value throws. */
-export function assertGuardSchema<T = unknown>( schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | AssertGuardOptions ): asserts input is T
-{
-    runAssertGuard( getOrCompileSchema( schema ), input, options );
-}
-
-/** Validates `input` against a JSON Schema value. */
-export function validateSchema<T = unknown>( schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | ValidationOptions ): IValidation<T>
-{
-    return runValidate( getOrCompileSchema( schema ), input, options );
-}
-
-export {
-    getOrCompileSchema,
-    compileSchema,
-    groupErrorsByPath,
-    formatValidationErrors,
-    registerFormat,
-    unregisterFormat,
-    hasFormat,
-    clearCustomFormats,
-    validateAsync,
-    parseAsync,
-    toZodIssues,
-    ZodLikeError,
-    toStandardSchemaIssues,
-    ParseError,
-    SerializationError
-};
 
 export type {
     IValidation,
@@ -211,8 +151,7 @@ export type {
     TransformContext
 };
 
-export * from './runtime/tags.js';
-export * from './runtime/casing.js';
+export type * from './runtime/tags.js';
 
 /** Validation mode applied during serialization (`'strict' | 'strip' | 'relaxed'`). */
 export type SerializationMode = ValidationMode;

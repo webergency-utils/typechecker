@@ -5,7 +5,7 @@ import { emitAndImport, compileAndTransform, getCachedCompilerHost } from './hel
 import pluginInit from '../src/plugin.js';
 import transformer from '../src/transformer.js';
 import { createBundlerTransformer } from '../src/unplugin.js';
-import { validateSchema, compileSchema } from '../src/index.js';
+import { validateSchema, compileSchema } from '../src/runtime/schema-compiler.js';
 import
 {
     validators,
@@ -194,7 +194,7 @@ describe( 'Tier 3 Features, Diagnostics Quick-Fixes, Fast-Path Guards, and Subpa
             // Assert
             expect( ok.scopes ).toEqual([ 'admin', 'billing' ]);
             expect( bad.success ).toBe( false );
-            expect( bad.errors.length ).toBe( 5 );
+            expect( bad.errors.length ).toBe( 4 );
         });
     });
 

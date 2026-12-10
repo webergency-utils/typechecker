@@ -1,5 +1,6 @@
 import ts from 'typescript';
-import { ValidationMode, toHeaderKebabKey, type CoercionKind, type UnionResolution } from '../runtime/validators.js';
+import { ValidationMode, type CoercionKind, type UnionResolution } from '../runtime/validators.js';
+import { toHeaderKebabKey } from '../runtime/sources.js';
 import type { CasingFormat } from '../runtime/casing.js';
 import { type ICustomFunctionScope } from './customFns.js';
 import
@@ -591,7 +592,7 @@ function wrapConstraints(
             const fallback = activeMsg !== undefined ? JSON.stringify( activeMsg ) : '"Custom"';
             const secField = hasSecret ? ', secretDepth: 1' : '';
 
-            return `{ const _ctx = { success: true, errors: [], mode: "strict", from: ${JSON.stringify( from )}, root: root${secField} }; __tcRuntime.validators.custom(__v, p, _ctx, ${c.value}${msgArg}); if( !_ctx.success ){ throw new __tcRuntime.ParseError( p, (_ctx.errors[0] && _ctx.errors[0].error) || ${fallback} ); } }`;
+            return `{ const _ctx = { success: true, errors: [], mode: "strict", from: ${JSON.stringify( from )}, root: root${secField} }; __tcRuntime.vCustom(__v, p, _ctx, ${c.value}${msgArg}); if( !_ctx.success ){ throw new __tcRuntime.ParseError( p, (_ctx.errors[0] && _ctx.errors[0].error) || ${fallback} ); } }`;
         }).join( ' ' );
         customConstraintCode = `if( __v !== undefined && __v !== null ){ ${stmts} } `;
     }

@@ -154,7 +154,7 @@ describe( 'Error Reporting Unit Tests', () =>
 
             const expectedFirst = 
             {
-                code     : 'custom',
+                code     : 'invalid_type',
                 path     : ['user', 'name'],
                 message  : 'Type<string>',
                 received : 123
@@ -162,7 +162,7 @@ describe( 'Error Reporting Unit Tests', () =>
 
             const expectedSecond = 
             {
-                code     : 'custom',
+                code     : 'invalid_type',
                 path     : ['items', 0, 'id'],
                 message  : 'Type<number>',
                 received : 'abc'
@@ -250,10 +250,112 @@ describe( 'Error Reporting Unit Tests', () =>
 
             // Assert
             expect( issues ).toHaveLength( 3 );
+            expect( issues.map( i => i.code )).toEqual([
+                'invalid_union',
+                'invalid_type',
+                'invalid_type'
+            ]);
             expect( issues.map( i => i.message )).toEqual([
                 'Type<Union>',
                 'Type<string>',
                 'Type<number>'
+            ]);
+        });
+
+        it( 'should map all validation error categories to real Zod issue codes and keep custom fallback', () =>
+        {
+            const ctx = createCtx( 'strict' );
+
+            validators.string( 123, 'a', ctx );
+            validators.minLength( 'x', 'b', ctx, 3, 'Too short custom message' );
+            validators.maxLength( 'abcd', 'c', ctx, 2 );
+            validators.minimum( 1, 'd', ctx, 5 );
+            validators.maximum( 10, 'e', ctx, 5 );
+            validators.exclusiveMinimum( 5, 'f', ctx, 5 );
+            validators.exclusiveMaximum( 5, 'g', ctx, 5 );
+            validators.positive( 0, 'h', ctx );
+            validators.nonNegative( -1, 'i', ctx );
+            validators.negative( 0, 'j', ctx );
+            validators.minItems([], 'k', ctx, 1 );
+            validators.maxItems([ 1, 2 ], 'l', ctx, 1 );
+            validators.minProperties({}, 'm', ctx, 1 );
+            validators.maxProperties({ a : 1, b : 2 }, 'n', ctx, 1 );
+            validators.minDate( '2020-01-01', 'o', ctx, '2025-01-01' );
+            validators.maxDate( '2030-01-01', 'p', ctx, '2025-01-01' );
+            validators.format( 'bad', 'q', ctx, 'email' );
+            validators.pattern( 'bad', 'r', ctx, /^[0-9]+$/, 'Pattern<^[0-9]+$>' );
+            validators.multipleOf( 5, 's', ctx, 2 );
+            validators.object({ extra : 1 }, 't', ctx, []);
+            validators.literal( 'b', 'u', ctx, 'a' );
+            validators.custom( 'x', 'v', ctx, () => false );
+
+            const fromRuntime = toZodIssues( ctx.errors );
+
+            expect( fromRuntime.map( i => i.code )).toEqual([
+                'invalid_type',
+                'too_small',
+                'too_big',
+                'too_small',
+                'too_big',
+                'too_small',
+                'too_big',
+                'too_small',
+                'too_small',
+                'too_big',
+                'too_small',
+                'too_big',
+                'too_small',
+                'too_big',
+                'too_small',
+                'too_big',
+                'invalid_string',
+                'invalid_string',
+                'not_multiple_of',
+                'unrecognized_keys',
+                'invalid_literal',
+                'custom'
+            ]);
+            expect( fromRuntime[1].message ).toBe( 'Too short custom message' );
+
+            const manualErrors =
+            [
+                { path : 'u1', value : 1, error : 'Type<Union>' },
+                { path : 'u2', value : 1, error : 'Custom union msg', code : 'invalid_type', params : { expected : 'Union' } },
+                { path : 'u3', value : 1, error : 'No params type', code : 'invalid_type' },
+                { path : 'e1', value : 'c', error : 'Enum<"a"|"b">' },
+                { path : 'c1', value : 2, error : 'Const<1>' },
+                { path : 's1', value : 'x', error : 'StartsWith<foo>' },
+                { path : 's2', value : 'x', error : 'EndsWith<bar>' },
+                { path : 's3', value : 'x', error : 'Includes<baz>' },
+                { path : 's4', value : 'x', error : 'ExactLength<4>' },
+                { path : 's5', value : 'x', error : 'Length<2>' },
+                { path : 's6', value : 'X', error : 'Lowercase' },
+                { path : 'n1', value : 1, error : 'NonPositive' },
+                { path : 'p1', value : 1, error : 'UnexpectedProperty<foo>' },
+                { path : 'x1', value : 1, error : 'CircularReference', code : 'circular_reference' },
+                { path : 'x2', value : 1, error : '<malformed>' },
+                { path : 'x3', value : 1, error : 'toString' },
+                { path : 'x4', value : 1, error : 'Plain custom message', code : 'custom' }
+            ];
+
+            expect( toZodIssues( manualErrors ).map( i => i.code )).toEqual([
+                'invalid_union',
+                'invalid_union',
+                'invalid_type',
+                'invalid_enum_value',
+                'invalid_literal',
+                'invalid_string',
+                'invalid_string',
+                'invalid_string',
+                'invalid_string',
+                'invalid_string',
+                'invalid_string',
+                'too_big',
+                'unrecognized_keys',
+                'custom',
+                'custom',
+                'custom',
+                'custom'
             ]);
         });
     });

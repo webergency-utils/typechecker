@@ -213,6 +213,14 @@ export async function emitAndImport<T extends Record<string, unknown> = Record<s
     try
     {
         const validatorsDist = path.resolve( './dist/runtime/validators.js' );
+        const errorsDist = path.resolve( './dist/runtime/errors.js' );
+        const formatsDist = path.resolve( './dist/runtime/formats.js' );
+        const sourcesDist = path.resolve( './dist/runtime/sources.js' );
+        const deepEqualDist = path.resolve( './dist/runtime/deep-equal.js' );
+        const regexDist = path.resolve( './dist/runtime/regex.js' );
+        const transformDist = path.resolve( './dist/runtime/transform.js' );
+        const casingDist = path.resolve( './dist/runtime/casing.js' );
+        const pathDist = path.resolve( './dist/runtime/path.js' );
         const parseDist = path.resolve( './dist/runtime/parse-runtime.js' );
         const serializeDist = path.resolve( './dist/runtime/serializer-runtime.js' );
         const cloneDist = path.resolve( './dist/runtime/clone-runtime.js' );
@@ -221,12 +229,32 @@ export async function emitAndImport<T extends Record<string, unknown> = Record<s
         const output = emitWithTransformer({ 'main.ts' : source }, `${tempName}_src`, 'esm' );
         const patched = output
             .replaceAll( '@webergency-utils/typechecker/runtime/validators', pathToFileURL( validatorsDist ).href )
+            .replaceAll( '@webergency-utils/typechecker/runtime/errors', pathToFileURL( errorsDist ).href )
+            .replaceAll( '@webergency-utils/typechecker/runtime/formats', pathToFileURL( formatsDist ).href )
+            .replaceAll( '@webergency-utils/typechecker/runtime/sources', pathToFileURL( sourcesDist ).href )
+            .replaceAll( '@webergency-utils/typechecker/runtime/deep-equal', pathToFileURL( deepEqualDist ).href )
+            .replaceAll( '@webergency-utils/typechecker/runtime/regex', pathToFileURL( regexDist ).href )
+            .replaceAll( '@webergency-utils/typechecker/runtime/transform', pathToFileURL( transformDist ).href )
+            .replaceAll( '@webergency-utils/typechecker/runtime/casing', pathToFileURL( casingDist ).href )
+            .replaceAll( '@webergency-utils/typechecker/runtime/path', pathToFileURL( pathDist ).href )
             .replaceAll( '@webergency-utils/typechecker/runtime/parse', pathToFileURL( parseDist ).href )
             .replaceAll( '@webergency-utils/typechecker/runtime/serialize', pathToFileURL( serializeDist ).href )
             .replaceAll( '@webergency-utils/typechecker/runtime/clone', pathToFileURL( cloneDist ).href )
             .replaceAll( '@webergency-utils/typechecker/runtime/random', pathToFileURL( randomDist ).href )
             .replaceAll( '@webergency-utils/typechecker/runtime/schema-compiler', pathToFileURL( schemaCompilerDist ).href )
             .replaceAll( '@webergency-utils/typechecker/runtime', pathToFileURL( runtimeDist ).href )
+            .replace( /from ['"]\.\.\/src\/runtime\/index(?:\.js)?['"]/g, `from '${pathToFileURL( runtimeDist ).href}'` )
+            .replace( /from ['"]\.\/src\/runtime\/index(?:\.js)?['"]/g, `from '${pathToFileURL( runtimeDist ).href}'` )
+            .replace( /from ['"]\.\.\/src\/runtime\/parse-runtime(?:\.js)?['"]/g, `from '${pathToFileURL( parseDist ).href}'` )
+            .replace( /from ['"]\.\/src\/runtime\/parse-runtime(?:\.js)?['"]/g, `from '${pathToFileURL( parseDist ).href}'` )
+            .replace( /from ['"]\.\.\/src\/runtime\/serializer-runtime(?:\.js)?['"]/g, `from '${pathToFileURL( serializeDist ).href}'` )
+            .replace( /from ['"]\.\/src\/runtime\/serializer-runtime(?:\.js)?['"]/g, `from '${pathToFileURL( serializeDist ).href}'` )
+            .replace( /from ['"]\.\.\/src\/runtime\/schema-compiler(?:\.js)?['"]/g, `from '${pathToFileURL( schemaCompilerDist ).href}'` )
+            .replace( /from ['"]\.\/src\/runtime\/schema-compiler(?:\.js)?['"]/g, `from '${pathToFileURL( schemaCompilerDist ).href}'` )
+            .replace( /from ['"]\.\.\/src\/runtime\/validators(?:\.js)?['"]/g, `from '${pathToFileURL( validatorsDist ).href}'` )
+            .replace( /from ['"]\.\/src\/runtime\/validators(?:\.js)?['"]/g, `from '${pathToFileURL( validatorsDist ).href}'` )
+            .replace( /from ['"]\.\.\/src\/runtime\/casing(?:\.js)?['"]/g, `from '${pathToFileURL( casingDist ).href}'` )
+            .replace( /from ['"]\.\/src\/runtime\/casing(?:\.js)?['"]/g, `from '${pathToFileURL( casingDist ).href}'` )
             .replace( /from ['"]\.\.\/src\/index(?:\.js)?['"]/g, `from '${pathToFileURL( indexDist ).href}'` )
             .replace( /from ['"]\.\/src\/index(?:\.js)?['"]/g, `from '${pathToFileURL( indexDist ).href}'` );
         const file = path.join( dir, 'main.js' );
@@ -252,6 +280,14 @@ export function emitAndRequire<T extends Record<string, unknown> = Record<string
     const dir = path.resolve( `./${tempName}_cjs_pkg` );
     const runtimeDistCjs = path.resolve( './dist/runtime/index.cjs' );
     const validatorsDistCjs = path.resolve( './dist/runtime/validators.cjs' );
+    const errorsDistCjs = path.resolve( './dist/runtime/errors.cjs' );
+    const formatsDistCjs = path.resolve( './dist/runtime/formats.cjs' );
+    const sourcesDistCjs = path.resolve( './dist/runtime/sources.cjs' );
+    const deepEqualDistCjs = path.resolve( './dist/runtime/deep-equal.cjs' );
+    const regexDistCjs = path.resolve( './dist/runtime/regex.cjs' );
+    const transformDistCjs = path.resolve( './dist/runtime/transform.cjs' );
+    const casingDistCjs = path.resolve( './dist/runtime/casing.cjs' );
+    const pathDistCjs = path.resolve( './dist/runtime/path.cjs' );
     const parseDistCjs = path.resolve( './dist/runtime/parse-runtime.cjs' );
     const serializeDistCjs = path.resolve( './dist/runtime/serializer-runtime.cjs' );
     const cloneDistCjs = path.resolve( './dist/runtime/clone-runtime.cjs' );
@@ -271,12 +307,32 @@ export function emitAndRequire<T extends Record<string, unknown> = Record<string
         const output = emitWithTransformer({ 'main.ts' : source }, `${tempName}_cjs_src`, 'cjs' );
         const patched = output
             .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/validators['"]\)/g, `require('${validatorsDistCjs}')` )
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/errors['"]\)/g, `require('${errorsDistCjs}')` )
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/formats['"]\)/g, `require('${formatsDistCjs}')` )
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/sources['"]\)/g, `require('${sourcesDistCjs}')` )
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/deep-equal['"]\)/g, `require('${deepEqualDistCjs}')` )
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/regex['"]\)/g, `require('${regexDistCjs}')` )
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/transform['"]\)/g, `require('${transformDistCjs}')` )
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/casing['"]\)/g, `require('${casingDistCjs}')` )
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/path['"]\)/g, `require('${pathDistCjs}')` )
             .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/parse['"]\)/g, `require('${parseDistCjs}')` )
             .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/serialize['"]\)/g, `require('${serializeDistCjs}')` )
             .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/clone['"]\)/g, `require('${cloneDistCjs}')` )
             .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/random['"]\)/g, `require('${randomDistCjs}')` )
             .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/schema-compiler['"]\)/g, `require('${schemaCompilerDistCjs}')` )
             .replace( /require\(['"]@webergency-utils\/typechecker\/runtime['"]\)/g, `require('${runtimeDistCjs}')` )
+            .replace( /require\(['"]\.\.\/src\/runtime\/index(?:\.js)?['"]\)/g, `require('${runtimeDistCjs}')` )
+            .replace( /require\(['"]\.\/src\/runtime\/index(?:\.js)?['"]\)/g, `require('${runtimeDistCjs}')` )
+            .replace( /require\(['"]\.\.\/src\/runtime\/parse-runtime(?:\.js)?['"]\)/g, `require('${parseDistCjs}')` )
+            .replace( /require\(['"]\.\/src\/runtime\/parse-runtime(?:\.js)?['"]\)/g, `require('${parseDistCjs}')` )
+            .replace( /require\(['"]\.\.\/src\/runtime\/serializer-runtime(?:\.js)?['"]\)/g, `require('${serializeDistCjs}')` )
+            .replace( /require\(['"]\.\/src\/runtime\/serializer-runtime(?:\.js)?['"]\)/g, `require('${serializeDistCjs}')` )
+            .replace( /require\(['"]\.\.\/src\/runtime\/schema-compiler(?:\.js)?['"]\)/g, `require('${schemaCompilerDistCjs}')` )
+            .replace( /require\(['"]\.\/src\/runtime\/schema-compiler(?:\.js)?['"]\)/g, `require('${schemaCompilerDistCjs}')` )
+            .replace( /require\(['"]\.\.\/src\/runtime\/validators(?:\.js)?['"]\)/g, `require('${validatorsDistCjs}')` )
+            .replace( /require\(['"]\.\/src\/runtime\/validators(?:\.js)?['"]\)/g, `require('${validatorsDistCjs}')` )
+            .replace( /require\(['"]\.\.\/src\/runtime\/casing(?:\.js)?['"]\)/g, `require('${casingDistCjs}')` )
+            .replace( /require\(['"]\.\/src\/runtime\/casing(?:\.js)?['"]\)/g, `require('${casingDistCjs}')` )
             .replace( /require\(['"]\.\.\/src\/index(?:\.js)?['"]\)/g, `require('${indexDistCjs}')` )
             .replace( /require\(['"]\.\/src\/index(?:\.js)?['"]\)/g, `require('${indexDistCjs}')` )
             .replace( /require\(['"]@webergency-utils\/typechecker['"]\)/g, `require('${indexDistCjs}')` );

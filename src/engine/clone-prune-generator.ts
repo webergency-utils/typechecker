@@ -306,7 +306,7 @@ function buildMatchExpr(
 
         if( flags & ts.TypeFlags.String ){ return `( typeof ${varExpr} === "string" )` }
 
-        if( flags & ts.TypeFlags.Number ){ return `( typeof ${varExpr} === "number" && !Number.isNaN( ${varExpr} ) )` }
+        if( flags & ts.TypeFlags.Number ){ return `( typeof ${varExpr} === "number" && Number.isFinite( ${varExpr} ) )` }
 
         if( flags & ts.TypeFlags.Boolean ){ return `( typeof ${varExpr} === "boolean" )` }
 
@@ -318,7 +318,7 @@ function buildMatchExpr(
         {
             const members = enumMemberTypes( walk, checker );
 
-            if( members.length === 0 ){ return `( typeof ${varExpr} === "number" )` }
+            if( members.length === 0 ){ return `( typeof ${varExpr} === "number" && Number.isFinite( ${varExpr} ) )` }
 
             return `( ${members.map( m => buildMatchExpr( m, checker, varExpr, scope, hoisted, visited )).join( ' || ' )} )`;
         }

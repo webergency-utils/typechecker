@@ -42,8 +42,8 @@ describe( 'Engine tag identity', () =>
 
             const compiled = compile( code );
 
-            expect( compiled ).toContain( 'validators.custom(v, path, ctx, isEven)' );
-            expect( compiled ).toContain( 'validators.custom(v, path, ctx, isOdd)' );
+            expect( compiled ).toContain( '__tc_vCustom(v, path, ctx, isEven)' );
+            expect( compiled ).toContain( '__tc_vCustom(v, path, ctx, isOdd)' );
         });
 
         it( 'should compile a distinct validator per custom transform function', () =>
@@ -94,7 +94,7 @@ describe( 'Engine tag identity', () =>
             });
 
             expect( output ).toContain( 'import { isEven as __tc_fn_isEven } from "./helpers.js"' );
-            expect( output ).toContain( 'validators.custom(v, path, ctx, __tc_fn_isEven)' );
+            expect( output ).toContain( '__tc_vCustom(v, path, ctx, __tc_fn_isEven)' );
         });
 
         it( 'should reference a custom function declared in the same file by its own name', () =>
@@ -108,7 +108,7 @@ describe( 'Engine tag identity', () =>
                 `
             });
 
-            expect( output ).toContain( 'validators.custom(v, path, ctx, isEven)' );
+            expect( output ).toContain( '__tc_vCustom(v, path, ctx, isEven)' );
             expect( output ).not.toContain( '__tc_fn_' );
         });
 
@@ -123,7 +123,7 @@ describe( 'Engine tag identity', () =>
                 `
             });
 
-            expect( output ).toContain( 'validators.custom(v, path, ctx, isEven)' );
+            expect( output ).toContain( '__tc_vCustom(v, path, ctx, isEven)' );
             expect( output ).not.toContain( '__tc_fn_' );
         });
 
@@ -140,7 +140,7 @@ describe( 'Engine tag identity', () =>
             });
 
             expect( output ).toContain( 'import __tc_fn_isEven from "./helpers.js"' );
-            expect( output ).toContain( 'validators.custom(v, path, ctx, __tc_fn_isEven)' );
+            expect( output ).toContain( '__tc_vCustom(v, path, ctx, __tc_fn_isEven)' );
         });
 
         it( 'should reject a custom function reached through a namespace import', () =>

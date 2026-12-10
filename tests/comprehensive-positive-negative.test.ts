@@ -16,22 +16,26 @@ import
     safeParse as macroSafeParse,
     stringify as macroStringify,
     serializer as macroSerializer,
-    safeSerialize as macroSafeSerialize,
+    safeSerialize as macroSafeSerialize
+}
+    from '../src/index.js';
+import
+{
     compileSchema,
     getOrCompileSchema,
     validateSchema,
     isSchema,
     assertSchema,
-    assertGuardSchema,
+    assertGuardSchema
+}
+    from '../src/runtime/schema-compiler.js';
+import { convertPropertyCasing } from '../src/runtime/casing.js';
+import
+{
     groupErrorsByPath,
     toZodIssues,
     ZodLikeError,
     toStandardSchemaIssues,
-    convertPropertyCasing
-}
-    from '../src/index.js';
-import
-{
     is,
     validate,
     assert,
@@ -449,18 +453,36 @@ describe( 'Comprehensive Positive & Negative Verification Suite', () =>
             expect( guardRes ).toBe( true );
         });
 
-        it( 'accepts Infinity and -Infinity for number but rejects NaN', () =>
+        it( 'rejects Infinity, -Infinity, and NaN for number across validate, is, parse, and compileSchema', () =>
         {
             // Arrange
             const posInf = { ...makeValidPrimitives(), num : Infinity };
             const negInf = { ...makeValidPrimitives(), num : -Infinity };
             const nanVal = { ...makeValidPrimitives(), num : NaN };
+            const numSchema = compileSchema<number>({ type : 'number' });
+            const intSchema = compileSchema<number>({ type : 'integer' });
 
-            // Act & Assert
-            expect( aot.validatePrimitives( posInf ).success ).toBe( true );
-            expect( aot.validatePrimitives( negInf ).success ).toBe( true );
+            // Act & Assert — AOT validate & is
+            expect( aot.validatePrimitives( posInf ).success ).toBe( false );
+            expect( aot.validatePrimitives( posInf ).errors[0].path ).toBe( 'num' );
+            expect( aot.validatePrimitives( negInf ).success ).toBe( false );
+            expect( aot.validatePrimitives( negInf ).errors[0].path ).toBe( 'num' );
             expect( aot.validatePrimitives( nanVal ).success ).toBe( false );
             expect( aot.validatePrimitives( nanVal ).errors[0].path ).toBe( 'num' );
+
+            expect( aot.isPrimitives( posInf )).toBe( false );
+            expect( aot.isPrimitives( negInf )).toBe( false );
+            expect( aot.isPrimitives( nanVal )).toBe( false );
+
+            // Act & Assert — runtime JSON Schema compiler
+            expect( validate( numSchema, 42 ).success ).toBe( true );
+            expect( validate( numSchema, Infinity ).success ).toBe( false );
+            expect( validate( numSchema, -Infinity ).success ).toBe( false );
+            expect( validate( numSchema, NaN ).success ).toBe( false );
+            expect( validateSchema({ type : 'number' }, Infinity ).success ).toBe( false );
+            expect( validateSchema({ type : 'number' }, -Infinity ).success ).toBe( false );
+            expect( validate( intSchema, Infinity ).success ).toBe( false );
+            expect( validate( intSchema, -Infinity ).success ).toBe( false );
         });
 
         it( 'rejects every single mistyped primitive, literal, enum, and template literal with exact error paths', () =>
@@ -1530,9 +1552,12 @@ describe( 'Comprehensive Positive & Negative Verification Suite', () =>
             });
 
             const zodIssues = toZodIssues( rawErrors );
+            expect( zodIssues[0].code ).toBe( 'invalid_string' );
             expect( zodIssues[0].path ).toEqual([ 'users', 0, 'email' ]);
             expect( zodIssues[0].message ).toBe( 'Format<email>' );
             expect( zodIssues[0].received ).toBe( 'bad' );
+            expect( zodIssues[1].code ).toBe( 'too_small' );
+            expect( zodIssues[2].code ).toBe( 'invalid_type' );
 
             const zodErr = new ZodLikeError( rawErrors );
             expect( zodErr.name ).toBe( 'ZodError' );

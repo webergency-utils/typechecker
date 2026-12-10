@@ -13,13 +13,12 @@ export
     coerceQueryBoolean,
     coerceQueryDate,
     coerceJsonDate,
-    extractFormDataObject,
-    extractHeadersObject,
     groupErrorsByPath,
     toZodIssues,
     ZodLikeError
 }
     from '../src/runtime/validators.js';
+export { extractFormDataObject, extractHeadersObject } from '../src/runtime/sources.js';
 
 export { getOrCompileSchema, compileSchema } from '../src/runtime/schema-compiler.js';
 

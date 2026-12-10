@@ -1,4 +1,4 @@
-import { createUniqueItemSet } from './validators.js';
+import { createUniqueItemSet } from './deep-equal.js';
 import { setSafeProp } from './clone-runtime.js';
 export { setSafeProp };
 

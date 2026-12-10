@@ -1,4 +1,7 @@
 export * from './validators.js';
+export * from './formats.js';
+export * from './deep-equal.js';
+export * from './sources.js';
 export * from './schema-compiler.js';
 export * from './serializer-runtime.js';
 export * from './parse-runtime.js';

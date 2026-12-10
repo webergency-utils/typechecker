@@ -1,9 +1,9 @@
 import { describe, it, expect, expectTypeOf, vi } from 'vitest';
 import {
     parser as rawParserMacro,
-    safeParse as rawSafeParseMacro,
-    compileSchema
+    safeParse as rawSafeParseMacro
 } from '../src/index.js';
+import { compileSchema } from '../src/runtime/schema-compiler.js';
 import type {
     IValidation,
     CompiledSchema,

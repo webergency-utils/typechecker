@@ -14,16 +14,18 @@ import {
 } from '../src/unplugin.js';
 import webpackLoader from '../src/webpack-loader.js';
 import {
-    validateSchema,
-    isSchema,
-    assertGuardSchema,
-    compileSchema,
-    convertPropertyCasing,
     type ResolveDefaults,
     type WithModifiers,
     type ConvertPropertyCasing,
     type constraint
 } from '../src/index.js';
+import {
+    validateSchema,
+    isSchema,
+    assertGuardSchema,
+    compileSchema
+} from '../src/runtime/schema-compiler.js';
+import { convertPropertyCasing } from '../src/runtime/casing.js';
 import {
     createValidator,
     isMultipleOfNumber,
@@ -382,11 +384,11 @@ describe( 'Audit Bugfixes Regression Suite (Groups 1-21)', () =>
             expect( passthroughSync ).toBe( 'const x = 1;' );
             expect( asyncResult ).toEqual({ err : null, code : 'const x = 1;' });
             expect( typeof syncOut ).toBe( 'string' );
-            expect( syncOut ).toContain( '__tcRuntime' );
+            expect( syncOut ).toContain( '__tc_' );
             expect( deps.some( d => d.endsWith( 'shared.ts' ))).toBe( true );
-            expect( viteOut?.code ).toContain( '__tcRuntime' );
+            expect( viteOut?.code ).toContain( '__tc_' );
             expect( watchedVite.some( d => d.endsWith( 'shared.ts' ))).toBe( true );
-            expect( rollupOut?.code ).toContain( '__tcRuntime' );
+            expect( rollupOut?.code ).toContain( '__tc_' );
             expect( watchedRollup.some( d => d.endsWith( 'shared.ts' ))).toBe( true );
         }
         finally

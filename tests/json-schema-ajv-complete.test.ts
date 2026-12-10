@@ -3,8 +3,7 @@ import {
     validate,
     type ValidationContext
 } from '../src/runtime/validators.js';
-import { getOrCompileSchema } from '../src/runtime/schema-compiler.js';
-import { validateSchema } from '../src/index.js';
+import { getOrCompileSchema, validateSchema } from '../src/runtime/schema-compiler.js';
 
 describe( 'JSON Schema AJV-complete coverage', () =>
 {

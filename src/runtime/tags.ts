@@ -5,13 +5,13 @@
  */
 
 // Export root-level tags for backward compatibility
-export * from './tags/constraint.js';
+export type * from './tags/constraint.js';
 
 // Export namespace-like modules
-export * as constraint from './tags/constraint.js';
-export * from './tags/tag.js';
-export * as format from './tags/format.js';
-export * as transform from './tags/transform.js';
+export type * as constraint from './tags/constraint.js';
+export type * from './tags/tag.js';
+export type * as format from './tags/format.js';
+export type * as transform from './tags/transform.js';
 
 // Helper to extract constraints in AOT
 export interface ITypeConstraints

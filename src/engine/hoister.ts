@@ -4,11 +4,12 @@ import type { ICustomFunctionImport } from './customFns.js';
 const RUNTIME_NS = '__tcRuntime';
 const VALIDATORS_NAME = 'validators';
 
-export type RuntimeDomain = 'validators' | 'serialize' | 'parse' | 'clone' | 'random';
+export type RuntimeDomain = 'validators' | 'sources' | 'serialize' | 'parse' | 'clone' | 'random';
 
 export const DOMAIN_SENTINELS: Record<RuntimeDomain, string> =
 {
     validators : '__tcDom_validators',
+    sources    : '__tcDom_sources',
     serialize  : '__tcDom_serialize',
     parse      : '__tcDom_parse',
     clone      : '__tcDom_clone',
@@ -17,37 +18,149 @@ export const DOMAIN_SENTINELS: Record<RuntimeDomain, string> =
 
 const SENTINEL_TO_DOMAIN = new Map<string, RuntimeDomain>([
     [ DOMAIN_SENTINELS.validators, 'validators' ],
+    [ DOMAIN_SENTINELS.sources, 'sources' ],
     [ DOMAIN_SENTINELS.serialize, 'serialize' ],
     [ DOMAIN_SENTINELS.parse, 'parse' ],
     [ DOMAIN_SENTINELS.clone, 'clone' ],
     [ DOMAIN_SENTINELS.random, 'random' ]
 ]);
 
-const DOMAIN_ORDER: readonly RuntimeDomain[] =
+const MOD_VALIDATORS = '@webergency-utils/typechecker/runtime/validators';
+const MOD_FORMATS = '@webergency-utils/typechecker/runtime/formats';
+const MOD_DEEP_EQUAL = '@webergency-utils/typechecker/runtime/deep-equal';
+const MOD_SOURCES = '@webergency-utils/typechecker/runtime/sources';
+const MOD_REGEX = '@webergency-utils/typechecker/runtime/regex';
+const MOD_TRANSFORM = '@webergency-utils/typechecker/runtime/transform';
+const MOD_CASING = '@webergency-utils/typechecker/runtime/casing';
+const MOD_SERIALIZE = '@webergency-utils/typechecker/runtime/serialize';
+const MOD_PARSE = '@webergency-utils/typechecker/runtime/parse';
+const MOD_CLONE = '@webergency-utils/typechecker/runtime/clone';
+const MOD_RANDOM = '@webergency-utils/typechecker/runtime/random';
+
+const MODULE_ORDER: readonly string[] =
 [
-    'validators',
-    'serialize',
-    'parse',
-    'clone',
-    'random'
+    MOD_VALIDATORS,
+    MOD_FORMATS,
+    MOD_DEEP_EQUAL,
+    MOD_SOURCES,
+    MOD_REGEX,
+    MOD_TRANSFORM,
+    MOD_CASING,
+    MOD_SERIALIZE,
+    MOD_PARSE,
+    MOD_CLONE,
+    MOD_RANDOM
 ];
 
 const DOMAIN_MODULES: Record<RuntimeDomain, string> =
 {
-    validators : '@webergency-utils/typechecker/runtime/validators',
-    serialize  : '@webergency-utils/typechecker/runtime/serialize',
-    parse      : '@webergency-utils/typechecker/runtime/parse',
-    clone      : '@webergency-utils/typechecker/runtime/clone',
-    random     : '@webergency-utils/typechecker/runtime/random'
+    validators : MOD_VALIDATORS,
+    sources    : MOD_SOURCES,
+    serialize  : MOD_SERIALIZE,
+    parse      : MOD_PARSE,
+    clone      : MOD_CLONE,
+    random     : MOD_RANDOM
 };
 
-const DOMAIN_FALLBACK_BASES: Record<RuntimeDomain, string> =
+interface RuntimeImportTarget
 {
-    validators : '__tcVal',
-    serialize  : '__tcSer',
-    parse      : '__tcParse',
-    clone      : '__tcClone',
-    random     : '__tcRand'
+    mod  : string
+    name : string
+}
+
+const VALIDATOR_PROP_TARGETS: Record<string, RuntimeImportTarget> =
+{
+    coerceQueryNumber       : { mod : MOD_VALIDATORS, name : 'coerceQueryNumber' },
+    coerceQueryBoolean      : { mod : MOD_VALIDATORS, name : 'coerceQueryBoolean' },
+    coerceQueryDate         : { mod : MOD_VALIDATORS, name : 'coerceQueryDate' },
+    coerceJsonDate          : { mod : MOD_VALIDATORS, name : 'coerceJsonDate' },
+    formatConstraintMessage : { mod : MOD_VALIDATORS, name : 'formatConstraintMessage' },
+    splitStringValue        : { mod : MOD_VALIDATORS, name : 'splitStringValue' },
+    splitStringToSet        : { mod : MOD_VALIDATORS, name : 'splitStringToSet' },
+    safeRegExp              : { mod : MOD_REGEX, name : 'createSafeRegex' },
+    applyOptionTransform    : { mod : MOD_VALIDATORS, name : 'vApplyOptionTransform' },
+    assign                  : { mod : MOD_VALIDATORS, name : 'vAssign' },
+    string                  : { mod : MOD_VALIDATORS, name : 'vString' },
+    number                  : { mod : MOD_VALIDATORS, name : 'vNumber' },
+    bigint                  : { mod : MOD_VALIDATORS, name : 'vBigInt' },
+    boolean                 : { mod : MOD_VALIDATORS, name : 'vBoolean' },
+    function                : { mod : MOD_VALIDATORS, name : 'vFunction' },
+    date                    : { mod : MOD_VALIDATORS, name : 'vDate' },
+    urlInstance             : { mod : MOD_VALIDATORS, name : 'vUrlInstance' },
+    regexp                  : { mod : MOD_VALIDATORS, name : 'vRegExp' },
+    null                    : { mod : MOD_VALIDATORS, name : 'vNull' },
+    undefined               : { mod : MOD_VALIDATORS, name : 'vUndefined' },
+    literal                 : { mod : MOD_VALIDATORS, name : 'vLiteral' },
+    array                   : { mod : MOD_VALIDATORS, name : 'vArray' },
+    props                   : { mod : MOD_VALIDATORS, name : 'vProps' },
+    objectShell             : { mod : MOD_VALIDATORS, name : 'vObjectShell' },
+    stripExtras             : { mod : MOD_VALIDATORS, name : 'vStripExtras' },
+    additionalProps         : { mod : MOD_VALIDATORS, name : 'vAdditionalProps' },
+    patternProps            : { mod : MOD_VALIDATORS, name : 'vPatternProps' },
+    object                  : { mod : MOD_VALIDATORS, name : 'vObject' },
+    templateLiteral         : { mod : MOD_VALIDATORS, name : 'vTemplateLiteral' },
+    minLength               : { mod : MOD_VALIDATORS, name : 'vMinLength' },
+    maxLength               : { mod : MOD_VALIDATORS, name : 'vMaxLength' },
+    minimum                 : { mod : MOD_VALIDATORS, name : 'vMinimum' },
+    maximum                 : { mod : MOD_VALIDATORS, name : 'vMaximum' },
+    exclusiveMinimum        : { mod : MOD_VALIDATORS, name : 'vExclusiveMinimum' },
+    exclusiveMaximum        : { mod : MOD_VALIDATORS, name : 'vExclusiveMaximum' },
+    multipleOf              : { mod : MOD_VALIDATORS, name : 'vMultipleOf' },
+    integer                 : { mod : MOD_VALIDATORS, name : 'vInteger' },
+    safeInteger             : { mod : MOD_VALIDATORS, name : 'vSafeInteger' },
+    positive                : { mod : MOD_VALIDATORS, name : 'vPositive' },
+    nonNegative             : { mod : MOD_VALIDATORS, name : 'vNonNegative' },
+    negative                : { mod : MOD_VALIDATORS, name : 'vNegative' },
+    finite                  : { mod : MOD_VALIDATORS, name : 'vFinite' },
+    minDate                 : { mod : MOD_VALIDATORS, name : 'vMinDate' },
+    maxDate                 : { mod : MOD_VALIDATORS, name : 'vMaxDate' },
+    pattern                 : { mod : MOD_VALIDATORS, name : 'vPattern' },
+    format                  : { mod : MOD_VALIDATORS, name : 'vFormat' },
+    minItems                : { mod : MOD_VALIDATORS, name : 'vMinItems' },
+    maxItems                : { mod : MOD_VALIDATORS, name : 'vMaxItems' },
+    minProperties           : { mod : MOD_VALIDATORS, name : 'vMinProperties' },
+    maxProperties           : { mod : MOD_VALIDATORS, name : 'vMaxProperties' },
+    contains                : { mod : MOD_VALIDATORS, name : 'vContains' },
+    propertyNames           : { mod : MOD_VALIDATORS, name : 'vPropertyNames' },
+    uniqueItems             : { mod : MOD_VALIDATORS, name : 'vUniqueItems' },
+    custom                  : { mod : MOD_VALIDATORS, name : 'vCustom' },
+    optional                : { mod : MOD_VALIDATORS, name : 'vOptional' },
+    nullable                : { mod : MOD_VALIDATORS, name : 'vNullable' },
+    nullish                 : { mod : MOD_VALIDATORS, name : 'vNullish' },
+    taggedUnion             : { mod : MOD_VALIDATORS, name : 'vTaggedUnion' },
+    union                   : { mod : MOD_VALIDATORS, name : 'vUnion' },
+    tuple                   : { mod : MOD_VALIDATORS, name : 'vTuple' },
+    any                     : { mod : MOD_VALIDATORS, name : 'vAny' },
+    never                   : { mod : MOD_VALIDATORS, name : 'vNever' },
+    symbol                  : { mod : MOD_VALIDATORS, name : 'vSymbol' },
+    instanceOf              : { mod : MOD_VALIDATORS, name : 'vInstanceOf' },
+    requires                : { mod : MOD_VALIDATORS, name : 'vRequires' },
+    secret                  : { mod : MOD_VALIDATORS, name : 'vSecret' },
+    record                  : { mod : MOD_VALIDATORS, name : 'vRecord' },
+    set                     : { mod : MOD_VALIDATORS, name : 'vSet' },
+    map                     : { mod : MOD_VALIDATORS, name : 'vMap' }
+};
+
+const SHARED_RUNTIME_TARGETS: Record<string, RuntimeImportTarget> =
+{
+    getCachedPattern        : { mod : MOD_REGEX, name : 'getCachedPattern' },
+    testRegex               : { mod : MOD_REGEX, name : 'testRegex' },
+    createSafeRegex         : { mod : MOD_REGEX, name : 'createSafeRegex' },
+    isFormatValid           : { mod : MOD_FORMATS, name : 'isFormatValid' },
+    hasUniqueItems          : { mod : MOD_DEEP_EQUAL, name : 'hasUniqueItems' },
+    deepEqual               : { mod : MOD_DEEP_EQUAL, name : 'deepEqual' },
+    createUniqueItemSet     : { mod : MOD_DEEP_EQUAL, name : 'createUniqueItemSet' },
+    ALL_SOURCES             : { mod : MOD_SOURCES, name : 'ALL_SOURCES' },
+    extractFormDataObject   : { mod : MOD_SOURCES, name : 'extractFormDataObject' },
+    extractHeadersObject    : { mod : MOD_SOURCES, name : 'extractHeadersObject' },
+    isPlainObject           : { mod : MOD_VALIDATORS, name : 'isPlainObject' },
+    hasOnlyAllowedKeys      : { mod : MOD_VALIDATORS, name : 'hasOnlyAllowedKeys' },
+    isMultipleOfValid       : { mod : MOD_VALIDATORS, name : 'isMultipleOfValid' },
+    isMinDateValid          : { mod : MOD_VALIDATORS, name : 'isMinDateValid' },
+    isMaxDateValid          : { mod : MOD_VALIDATORS, name : 'isMaxDateValid' },
+    vCustom                 : { mod : MOD_VALIDATORS, name : 'vCustom' },
+    formatConstraintMessage : { mod : MOD_VALIDATORS, name : 'formatConstraintMessage' },
+    setSafeProp             : { mod : MOD_CLONE, name : 'setSafeProp' }
 };
 
 /** Identifiers the transformer and hoister emit into a file, resolved against names the file already binds. */
@@ -58,32 +171,159 @@ export interface IEmitNames
 }
 
 /**
- * Both identifiers are always injected rather than reused. An existing user import of the runtime
- * is elided by TypeScript once calls are rewritten to synthesized nodes, and an existing binding
- * would sit after the hoisted declarations that reference it.
+ * Resolves fallback namespace names against existing bindings in `sourceFile`.
  */
 export function resolveEmitNames( sourceFile: ts.SourceFile ): IEmitNames
 {
     return {
-        // Rewritten call sites reference the namespace in any scope, so a nested binding would shadow it.
         runtimeNs      : uniqueName( RUNTIME_NS, collectAllBindingNames( sourceFile )),
-        // Only module-scope hoisted declarations reference this one.
         validatorsName : uniqueName( VALIDATORS_NAME, collectBindingNames( sourceFile.statements ))
     };
 }
 
+class NamedImportRegistry
+{
+    readonly #taken : Set<string>;
+    readonly #byModule = new Map<string, Map<string, string>>();
+
+    public constructor( taken: Set<string> )
+    {
+        this.#taken = taken;
+    }
+
+    public use( mod: string, exportedName: string ): string
+    {
+        let modMap = this.#byModule.get( mod );
+
+        if( !modMap )
+        {
+            modMap = new Map<string, string>();
+            this.#byModule.set( mod, modMap );
+        }
+
+        const existing = modMap.get( exportedName );
+
+        if( existing ){ return existing }
+
+        const local = uniqueName( `__tc_${exportedName}`, this.#taken );
+        this.#taken.add( local );
+        modMap.set( exportedName, local );
+
+        return local;
+    }
+
+    public hasImports(): boolean
+    {
+        return this.#byModule.size > 0;
+    }
+
+    public buildImportDeclarations( cjsCompat: boolean = false ): { imports : ts.Statement[], locals : ts.Statement[] }
+    {
+        const imports: ts.Statement[] = [];
+        const locals: ts.Statement[] = [];
+        const orderedMods = [ ...this.#byModule.keys() ].sort(( a, b ) =>
+        {
+            const ia = MODULE_ORDER.indexOf( a );
+            const ib = MODULE_ORDER.indexOf( b );
+
+            if( ia !== -1 && ib !== -1 ){ return ia - ib }
+
+            if( ia !== -1 ){ return -1 }
+
+            if( ib !== -1 ){ return 1 }
+
+            return a.localeCompare( b );
+        });
+
+        for( const mod of orderedMods )
+        {
+            const entries = [ ...this.#byModule.get( mod )!.entries() ]
+                .sort(([ a ], [ b ]) => a.localeCompare( b ));
+
+            if( cjsCompat )
+            {
+                const base = mod.split( '/' ).pop()!.replace( /[^a-zA-Z0-9_]/g, '_' );
+                const nsName = uniqueName( `__tcMod_${base}`, this.#taken );
+                this.#taken.add( nsName );
+
+                imports.push(
+                    ts.factory.createImportDeclaration(
+                        undefined,
+                        ts.factory.createImportClause(
+                            false,
+                            undefined,
+                            ts.factory.createNamespaceImport( ts.factory.createIdentifier( nsName ))
+                        ),
+                        ts.factory.createStringLiteral( mod ),
+                        undefined
+                    )
+                );
+
+                const elements = entries.map(([ importedName, localName ]) =>
+                    ts.factory.createBindingElement(
+                        undefined,
+                        ts.factory.createIdentifier( importedName ),
+                        ts.factory.createIdentifier( localName ),
+                        undefined
+                    )
+                );
+
+                locals.push(
+                    ts.factory.createVariableStatement(
+                        undefined,
+                        ts.factory.createVariableDeclarationList([
+                            ts.factory.createVariableDeclaration(
+                                ts.factory.createObjectBindingPattern( elements ),
+                                undefined,
+                                undefined,
+                                ts.factory.createIdentifier( nsName )
+                            )
+                        ], ts.NodeFlags.Const )
+                    )
+                );
+            }
+            else
+            {
+                const specifiers = entries.map(([ importedName, localName ]) =>
+                    ts.factory.createImportSpecifier(
+                        false,
+                        ts.factory.createIdentifier( importedName ),
+                        ts.factory.createIdentifier( localName )
+                    )
+                );
+                imports.push(
+                    ts.factory.createImportDeclaration(
+                        undefined,
+                        ts.factory.createImportClause(
+                            false,
+                            undefined,
+                            ts.factory.createNamedImports( specifiers )
+                        ),
+                        ts.factory.createStringLiteral( mod ),
+                        undefined
+                    )
+                );
+            }
+        }
+
+        return { imports, locals };
+    }
+}
+
 export function hoistEmitLocals(
-    sourceFile      : ts.SourceFile,
-    cache           : Map<string, ts.Expression>,
-    schemasMap?     : Map<string, ts.Expression>,
-    emitNames?      : IEmitNames,
-    customImports?  : readonly ICustomFunctionImport[],
-    serializerCache?: Map<string, ts.Expression>,
-    parserCache?    : Map<string, ts.Expression>,
-    clonerCache?    : Map<string, ts.Expression>,
-    prunerCache?    : Map<string, ts.Expression>,
-    randomCache?    : Map<string, ts.Expression>,
-    guardCache?     : Map<string, ts.Expression>
+    sourceFile         : ts.SourceFile,
+    cache              : Map<string, ts.Expression>,
+    schemasMap?        : Map<string, ts.Expression>,
+    _emitNames?        : IEmitNames,
+    customImports?     : readonly ICustomFunctionImport[],
+    serializerCache?   : Map<string, ts.Expression>,
+    parserCache?       : Map<string, ts.Expression>,
+    clonerCache?       : Map<string, ts.Expression>,
+    prunerCache?       : Map<string, ts.Expression>,
+    randomCache?       : Map<string, ts.Expression>,
+    guardCache?        : Map<string, ts.Expression>,
+    rootImportsToPrune?: ReadonlySet<ts.ImportDeclaration>,
+    cjsCompat          : boolean = false
 )
 {
     const hasSchemas = !!( schemasMap && schemasMap.size > 0 );
@@ -96,33 +336,6 @@ export function hoistEmitLocals(
     const hasRandoms = !!( randomCache && randomCache.size > 0 );
     const sentinelsUsed = collectUsedSentinels( sourceFile );
 
-    const activeDomains = new Set<RuntimeDomain>();
-
-    if( hasValidators || sentinelsUsed.has( 'validators' ) || mapUsesRuntimeRef( guardCache ))
-    {
-        activeDomains.add( 'validators' );
-    }
-
-    if( sentinelsUsed.has( 'serialize' ) || mapUsesRuntimeRef( serializerCache ))
-    {
-        activeDomains.add( 'serialize' );
-    }
-
-    if( sentinelsUsed.has( 'parse' ) || mapUsesRuntimeRef( parserCache ))
-    {
-        activeDomains.add( 'parse' );
-    }
-
-    if( sentinelsUsed.has( 'clone' ) || mapUsesRuntimeRef( clonerCache ) || mapUsesRuntimeRef( prunerCache ))
-    {
-        activeDomains.add( 'clone' );
-    }
-
-    if( sentinelsUsed.has( 'random' ) || mapUsesRuntimeRef( randomCache ))
-    {
-        activeDomains.add( 'random' );
-    }
-
     const hasLocals =
         hasValidators ||
         hasGuards ||
@@ -134,72 +347,13 @@ export function hoistEmitLocals(
         hasSchemas;
     const hasCustomImports = !!( customImports && customImports.length > 0 );
 
-    if( activeDomains.size === 0 && !hasLocals && !hasCustomImports ){ return sourceFile }
+    if( sentinelsUsed.size === 0 && !hasLocals && !hasCustomImports ){ return sourceFile }
 
-    const names = emitNames || resolveEmitNames( sourceFile );
     const allBindings = collectAllBindingNames( sourceFile );
-    allBindings.add( names.runtimeNs );
-    allBindings.add( names.validatorsName );
-
-    const domainNs = new Map<RuntimeDomain, string>();
-    let isFirstDomain = true;
-
-    for( const domain of DOMAIN_ORDER )
-    {
-        if( !activeDomains.has( domain )){ continue }
-
-        if( isFirstDomain )
-        {
-            domainNs.set( domain, names.runtimeNs );
-            isFirstDomain = false;
-        }
-        else
-        {
-            const ns = uniqueName( DOMAIN_FALLBACK_BASES[domain], allBindings );
-            allBindings.add( ns );
-            domainNs.set( domain, ns );
-        }
-    }
-
+    const registry = new NamedImportRegistry( allBindings );
     const declaredNames = collectBindingNames( sourceFile.statements );
-    const importStatements: ts.Statement[] = [];
     const localStatements: ts.Statement[] = [];
     const prependedNames = new Set<string>();
-
-    for( const [ domain, ns ] of domainNs.entries())
-    {
-        importStatements.push(
-            ts.factory.createImportDeclaration(
-                undefined,
-                ts.factory.createImportClause(
-                    false,
-                    undefined,
-                    ts.factory.createNamespaceImport( ts.factory.createIdentifier( ns ))
-                ),
-                ts.factory.createStringLiteral( DOMAIN_MODULES[domain]),
-                undefined
-            )
-        );
-    }
-
-    if( hasValidators )
-    {
-        const valNs = domainNs.get( 'validators' ) || names.runtimeNs;
-        localStatements.push(
-            constStatement(
-                names.validatorsName,
-                ts.factory.createPropertyAccessExpression(
-                    ts.factory.createIdentifier( valNs ),
-                    VALIDATORS_NAME
-                )
-            )
-        );
-    }
-
-    for( const custom of customImports || [])
-    {
-        importStatements.push( customFunctionImport( custom ));
-    }
 
     for( const [ hash, expr ] of cache.entries())
     {
@@ -208,14 +362,12 @@ export function hoistEmitLocals(
         if( !declaredNames.has( valName ) && !prependedNames.has( valName ))
         {
             prependedNames.add( valName );
-            localStatements.push( constStatement( valName, renameValidatorsRef( expr, names.validatorsName )));
+            localStatements.push( constStatement( valName, rewriteValidatorExpr( expr, registry )));
         }
     }
 
     if( guardCache )
     {
-        const valNs = domainNs.get( 'validators' ) || names.runtimeNs;
-
         for( const [ hash, expr ] of guardCache.entries())
         {
             const guardName = `__is_${hash}`;
@@ -223,15 +375,13 @@ export function hoistEmitLocals(
             if( !declaredNames.has( guardName ) && !prependedNames.has( guardName ))
             {
                 prependedNames.add( guardName );
-                localStatements.push( constStatement( guardName, renameRuntimeRef( expr, valNs )));
+                localStatements.push( constStatement( guardName, rewriteDomainRuntimeExpr( expr, 'validators', registry )));
             }
         }
     }
 
     if( serializerCache )
     {
-        const serNs = domainNs.get( 'serialize' ) || names.runtimeNs;
-
         for( const [ hash, expr ] of serializerCache.entries())
         {
             const serName = `__ser_${hash}`;
@@ -239,15 +389,13 @@ export function hoistEmitLocals(
             if( !declaredNames.has( serName ) && !prependedNames.has( serName ))
             {
                 prependedNames.add( serName );
-                localStatements.push( constStatement( serName, renameRuntimeRef( expr, serNs )));
+                localStatements.push( constStatement( serName, rewriteDomainRuntimeExpr( expr, 'serialize', registry )));
             }
         }
     }
 
     if( parserCache )
     {
-        const parseNs = domainNs.get( 'parse' ) || names.runtimeNs;
-
         for( const [ hash, expr ] of parserCache.entries())
         {
             const parseName = `__parse_${hash}`;
@@ -255,15 +403,13 @@ export function hoistEmitLocals(
             if( !declaredNames.has( parseName ) && !prependedNames.has( parseName ))
             {
                 prependedNames.add( parseName );
-                localStatements.push( constStatement( parseName, renameRuntimeRef( expr, parseNs )));
+                localStatements.push( constStatement( parseName, rewriteDomainRuntimeExpr( expr, 'parse', registry )));
             }
         }
     }
 
     if( clonerCache )
     {
-        const cloneNs = domainNs.get( 'clone' ) || names.runtimeNs;
-
         for( const [ hash, expr ] of clonerCache.entries())
         {
             const cloneName = `__clone_${hash}`;
@@ -271,15 +417,13 @@ export function hoistEmitLocals(
             if( !declaredNames.has( cloneName ) && !prependedNames.has( cloneName ))
             {
                 prependedNames.add( cloneName );
-                localStatements.push( constStatement( cloneName, renameRuntimeRef( expr, cloneNs )));
+                localStatements.push( constStatement( cloneName, rewriteDomainRuntimeExpr( expr, 'clone', registry )));
             }
         }
     }
 
     if( prunerCache )
     {
-        const cloneNs = domainNs.get( 'clone' ) || names.runtimeNs;
-
         for( const [ hash, expr ] of prunerCache.entries())
         {
             const pruneName = `__prune_${hash}`;
@@ -287,15 +431,13 @@ export function hoistEmitLocals(
             if( !declaredNames.has( pruneName ) && !prependedNames.has( pruneName ))
             {
                 prependedNames.add( pruneName );
-                localStatements.push( constStatement( pruneName, renameRuntimeRef( expr, cloneNs )));
+                localStatements.push( constStatement( pruneName, rewriteDomainRuntimeExpr( expr, 'clone', registry )));
             }
         }
     }
 
     if( randomCache )
     {
-        const randNs = domainNs.get( 'random' ) || names.runtimeNs;
-
         for( const [ hash, expr ] of randomCache.entries())
         {
             const randName = `__rand_${hash}`;
@@ -303,7 +445,7 @@ export function hoistEmitLocals(
             if( !declaredNames.has( randName ) && !prependedNames.has( randName ))
             {
                 prependedNames.add( randName );
-                localStatements.push( constStatement( randName, renameRuntimeRef( expr, randNs )));
+                localStatements.push( constStatement( randName, rewriteDomainRuntimeExpr( expr, 'random', registry )));
             }
         }
     }
@@ -322,15 +464,8 @@ export function hoistEmitLocals(
         }
     }
 
-    const sentinelMap = new Map<string, string>();
-
-    for( const [ domain, ns ] of domainNs.entries())
-    {
-        sentinelMap.set( DOMAIN_SENTINELS[domain], ns );
-    }
-
     const directives: ts.Statement[] = [];
-    const existingImports: ts.Statement[] = [];
+    const rawExistingImports: ts.ImportDeclaration[] = [];
     const rest: ts.Statement[] = [];
     let inPrologue = true;
 
@@ -344,11 +479,46 @@ export function hoistEmitLocals(
 
         inPrologue = false;
 
-        if( ts.isImportDeclaration( statement )){ existingImports.push( statement ) }
+        if( ts.isImportDeclaration( statement ))
+        {
+            rawExistingImports.push( statement );
+        }
         else
         {
-            rest.push( sentinelMap.size > 0 ? rewriteSentinels( statement, sentinelMap ) : statement );
+            rest.push( sentinelsUsed.size > 0 ? rewriteSentinelsToNamed( statement, registry ) : statement );
         }
+    }
+
+    const existingImports: ts.Statement[] = [];
+
+    if( rootImportsToPrune && rootImportsToPrune.size > 0 )
+    {
+        const { valueRefs, typeRefs } = collectStatementIdentifierRefs([ ...localStatements, ...rest ]);
+
+        for( const decl of rawExistingImports )
+        {
+            if( !rootImportsToPrune.has( decl ))
+            {
+                existingImports.push( decl );
+                continue;
+            }
+
+            const pruned = pruneRootImportDeclaration( decl, valueRefs, typeRefs );
+
+            if( pruned ){ existingImports.push( pruned ) }
+        }
+    }
+    else
+    {
+        existingImports.push( ...rawExistingImports );
+    }
+
+    const built = registry.buildImportDeclarations( cjsCompat );
+    const importStatements: ts.Statement[] = built.imports;
+
+    for( const custom of customImports || [])
+    {
+        importStatements.push( customFunctionImport( custom ));
     }
 
     return ts.factory.updateSourceFile( sourceFile,
@@ -356,9 +526,99 @@ export function hoistEmitLocals(
             ...directives,
             ...importStatements,
             ...existingImports,
+            ...built.locals,
             ...localStatements,
             ...rest
         ]);
+}
+
+
+function resolveRuntimeTarget( domain: RuntimeDomain, propName: string ): RuntimeImportTarget
+{
+    const shared = SHARED_RUNTIME_TARGETS[propName];
+
+    if( shared ){ return shared }
+
+    return { mod : DOMAIN_MODULES[domain], name : propName };
+}
+
+
+function rewriteValidatorExpr( expr: ts.Expression, registry: NamedImportRegistry ): ts.Expression
+{
+    const visit = ( node: ts.Node ): ts.Node =>
+    {
+        if(
+            ts.isPropertyAccessExpression( node ) &&
+            ts.isIdentifier( node.expression ) &&
+            node.expression.text === VALIDATORS_NAME
+        )
+        {
+            const prop = node.name.text;
+            const target = VALIDATOR_PROP_TARGETS[prop] ?? { mod : MOD_VALIDATORS, name : prop };
+            const local = registry.use( target.mod, target.name );
+
+            return ts.factory.createIdentifier( local );
+        }
+
+        return ts.visitEachChild( node, visit, undefined );
+    };
+
+    return visit( expr ) as ts.Expression;
+}
+
+
+function rewriteDomainRuntimeExpr(
+    expr     : ts.Expression,
+    domain   : RuntimeDomain,
+    registry : NamedImportRegistry
+): ts.Expression
+{
+    const visit = ( node: ts.Node ): ts.Node =>
+    {
+        if(
+            ts.isPropertyAccessExpression( node ) &&
+            ts.isIdentifier( node.expression ) &&
+            node.expression.text === RUNTIME_NS
+        )
+        {
+            const prop = node.name.text;
+            const target = resolveRuntimeTarget( domain, prop );
+            const local = registry.use( target.mod, target.name );
+
+            return ts.factory.createIdentifier( local );
+        }
+
+        return ts.visitEachChild( node, visit, undefined );
+    };
+
+    return visit( expr ) as ts.Expression;
+}
+
+
+function rewriteSentinelsToNamed( statement: ts.Statement, registry: NamedImportRegistry ): ts.Statement
+{
+    const visit = ( node: ts.Node ): ts.Node =>
+    {
+        if(
+            ts.isPropertyAccessExpression( node ) &&
+            ts.isIdentifier( node.expression )
+        )
+        {
+            const domain = SENTINEL_TO_DOMAIN.get( node.expression.text );
+
+            if( domain )
+            {
+                const target = resolveRuntimeTarget( domain, node.name.text );
+                const local = registry.use( target.mod, target.name );
+
+                return ts.factory.createIdentifier( local );
+            }
+        }
+
+        return ts.visitEachChild( node, visit, undefined );
+    };
+
+    return visit( statement ) as ts.Statement;
 }
 
 
@@ -393,74 +653,231 @@ function collectUsedSentinels( sourceFile: ts.SourceFile ): Set<RuntimeDomain>
 }
 
 
-function mapUsesRuntimeRef( map: Map<string, ts.Expression> | undefined ): boolean
+function collectStatementIdentifierRefs(
+    statements: readonly ts.Statement[]
+): { valueRefs : Set<string>, typeRefs : Set<string> }
 {
-    if( !map || map.size === 0 ){ return false }
+    const valueRefs = new Set<string>();
+    const typeRefs = new Set<string>();
 
-    for( const expr of map.values())
+    const visit = ( node: ts.Node, inType: boolean ) =>
     {
-        if( exprUsesRuntimeRef( expr )){ return true }
-    }
-
-    return false;
-}
-
-
-function exprUsesRuntimeRef( root: ts.Node ): boolean
-{
-    let found = false;
-
-    const visit = ( node: ts.Node ) =>
-    {
-        if( found ){ return }
-
-        if( ts.isPropertyAccessExpression( node ))
+        if(
+            ts.isTypeNode( node ) ||
+            ts.isTypeAliasDeclaration( node ) ||
+            ts.isInterfaceDeclaration( node ) ||
+            ts.isTypeParameterDeclaration( node )
+        )
         {
-            visit( node.expression );
+            ts.forEachChild( node, child => visit( child, true ));
 
             return;
         }
 
-        if( ts.isIdentifier( node ) && node.text === RUNTIME_NS )
+        if( ts.isExportDeclaration( node ))
         {
-            found = true;
+            if( !node.moduleSpecifier && node.exportClause && ts.isNamedExports( node.exportClause ))
+            {
+                for( const el of node.exportClause.elements )
+                {
+                    const localName = ( el.propertyName ?? el.name ).text;
+
+                    if( node.isTypeOnly || el.isTypeOnly ){ typeRefs.add( localName ) }
+                    else { valueRefs.add( localName ) }
+                }
+            }
 
             return;
         }
 
-        ts.forEachChild( node, visit );
-    };
-
-    visit( root );
-
-    return found;
-}
-
-
-function rewriteSentinels( statement: ts.Statement, sentinelMap: Map<string, string> ): ts.Statement
-{
-    const visit = ( node: ts.Node ): ts.Node =>
-    {
         if( ts.isPropertyAccessExpression( node ))
         {
-            return ts.factory.updatePropertyAccessExpression(
-                node,
-                visit( node.expression ) as ts.Expression,
-                node.name
-            );
+            visit( node.expression, inType );
+
+            return;
+        }
+
+        if( ts.isQualifiedName( node ))
+        {
+            visit( node.left, true );
+
+            return;
+        }
+
+        if( ts.isPropertyAssignment( node ))
+        {
+            if( ts.isComputedPropertyName( node.name ))
+            {
+                visit( node.name.expression, inType );
+            }
+
+            visit( node.initializer, inType );
+
+            return;
+        }
+
+        if( ts.isShorthandPropertyAssignment( node ))
+        {
+            valueRefs.add( node.name.text );
+
+            if( node.objectAssignmentInitializer )
+            {
+                visit( node.objectAssignmentInitializer, inType );
+            }
+
+            return;
+        }
+
+        if( ts.isVariableDeclaration( node ))
+        {
+            if( node.type ){ visit( node.type, true ) }
+
+            if( node.initializer ){ visit( node.initializer, inType ) }
+
+            return;
+        }
+
+        if( ts.isParameter( node ))
+        {
+            if( node.type ){ visit( node.type, true ) }
+
+            if( node.initializer ){ visit( node.initializer, inType ) }
+
+            return;
+        }
+
+        if( ts.isFunctionDeclaration( node ) || ts.isFunctionExpression( node ) || ts.isArrowFunction( node ))
+        {
+            for( const tp of node.typeParameters || []){ visit( tp, true ) }
+
+            for( const p of node.parameters ){ visit( p, inType ) }
+
+            if( node.type ){ visit( node.type, true ) }
+
+            if( node.body ){ visit( node.body, inType ) }
+
+            return;
+        }
+
+        if( ts.isClassDeclaration( node ) || ts.isClassExpression( node ))
+        {
+            for( const tp of node.typeParameters || []){ visit( tp, true ) }
+
+            for( const hc of node.heritageClauses || [])
+            {
+                const hcType = hc.token === ts.SyntaxKind.ImplementsKeyword;
+                visit( hc, hcType );
+            }
+
+            for( const m of node.members ){ visit( m, inType ) }
+
+            return;
+        }
+
+        if( ts.isMethodDeclaration( node ) || ts.isGetAccessorDeclaration( node ) || ts.isSetAccessorDeclaration( node ))
+        {
+            if( ts.isComputedPropertyName( node.name )){ visit( node.name.expression, inType ) }
+
+            for( const tp of node.typeParameters || []){ visit( tp, true ) }
+
+            for( const p of node.parameters ){ visit( p, inType ) }
+
+            if( node.type ){ visit( node.type, true ) }
+
+            if( node.body ){ visit( node.body, inType ) }
+
+            return;
+        }
+
+        if( ts.isPropertyDeclaration( node ))
+        {
+            if( ts.isComputedPropertyName( node.name )){ visit( node.name.expression, inType ) }
+
+            if( node.type ){ visit( node.type, true ) }
+
+            if( node.initializer ){ visit( node.initializer, inType ) }
+
+            return;
         }
 
         if( ts.isIdentifier( node ))
         {
-            const mapped = sentinelMap.get( node.text );
+            if( inType ){ typeRefs.add( node.text ) }
+            else { valueRefs.add( node.text ) }
 
-            if( mapped ){ return ts.factory.createIdentifier( mapped ) }
+            return;
         }
 
-        return ts.visitEachChild( node, visit, undefined );
+        ts.forEachChild( node, child => visit( child, inType ));
     };
 
-    return visit( statement ) as ts.Statement;
+    for( const stmt of statements )
+    {
+        visit( stmt, false );
+    }
+
+    return { valueRefs, typeRefs };
+}
+
+
+function pruneRootImportDeclaration(
+    decl      : ts.ImportDeclaration,
+    valueRefs : Set<string>,
+    _typeRefs : Set<string>
+): ts.ImportDeclaration | undefined
+{
+    const clause = decl.importClause;
+
+    if( !clause || clause.isTypeOnly ){ return decl }
+
+    const defaultName = clause.name;
+    const keepDefaultAsValue = Boolean( defaultName && valueRefs.has( defaultName.text ));
+    const bindings = clause.namedBindings;
+
+    if( bindings && ts.isNamespaceImport( bindings ))
+    {
+        const nsName = bindings.name.text;
+
+        if( valueRefs.has( nsName ) || keepDefaultAsValue ){ return decl }
+
+        return undefined;
+    }
+
+    if( bindings && ts.isNamedImports( bindings ))
+    {
+        const keptValue: ts.ImportSpecifier[] = [];
+
+        for( const el of bindings.elements )
+        {
+            if( el.isTypeOnly ){ continue }
+
+            if( valueRefs.has( el.name.text ))
+            {
+                keptValue.push( el );
+            }
+        }
+
+        if( !keepDefaultAsValue && keptValue.length === 0 )
+        {
+            return undefined;
+        }
+
+        return ts.factory.updateImportDeclaration(
+            decl,
+            decl.modifiers,
+            ts.factory.createImportClause(
+                false,
+                keepDefaultAsValue ? defaultName : undefined,
+                keptValue.length > 0 ? ts.factory.createNamedImports( keptValue ) : undefined
+            ),
+            decl.moduleSpecifier,
+            decl.attributes
+        );
+    }
+
+    if( keepDefaultAsValue ){ return decl }
+
+    return undefined;
 }
 
 
@@ -503,53 +920,6 @@ function constStatement( name: string, initializer: ts.Expression ): ts.Statemen
             )
         ], ts.NodeFlags.Const )
     );
-}
-
-
-/** Generated validator expressions always reference `validators`; retarget them when that name is taken. */
-function renameValidatorsRef( expr: ts.Expression, validatorsName: string ): ts.Expression
-{
-    if( validatorsName === VALIDATORS_NAME ){ return expr }
-
-    const visit = ( node: ts.Node ): ts.Node =>
-    {
-        if( ts.isPropertyAccessExpression( node ))
-        {
-            return ts.factory.updatePropertyAccessExpression( node, visit( node.expression ) as ts.Expression, node.name );
-        }
-
-        if( ts.isIdentifier( node ) && node.text === VALIDATORS_NAME )
-        {
-            return ts.factory.createIdentifier( validatorsName );
-        }
-
-        return ts.visitEachChild( node, visit, undefined );
-    };
-
-    return visit( expr ) as ts.Expression;
-}
-
-/** Generated serialize/parse expressions always reference `__tcRuntime`; retarget when that name is taken. */
-function renameRuntimeRef( expr: ts.Expression, runtimeNs: string ): ts.Expression
-{
-    if( runtimeNs === RUNTIME_NS ){ return expr }
-
-    const visit = ( node: ts.Node ): ts.Node =>
-    {
-        if( ts.isPropertyAccessExpression( node ))
-        {
-            return ts.factory.updatePropertyAccessExpression( node, visit( node.expression ) as ts.Expression, node.name );
-        }
-
-        if( ts.isIdentifier( node ) && node.text === RUNTIME_NS )
-        {
-            return ts.factory.createIdentifier( runtimeNs );
-        }
-
-        return ts.visitEachChild( node, visit, undefined );
-    };
-
-    return visit( expr ) as ts.Expression;
 }
 
 
