@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-10
+
 ### Breaking Changes
 - **Slim macro-only root entrypoint (`@webergency-utils/typechecker`)**: Eliminated the ~240 KB eager static import graph on `dist/index.js` (now ~2 KB with zero static runtime imports). Root `@webergency-utils/typechecker` now exports only AOT compile-time macros (`is`, `assert`, `assertGuard`, `validate`, `validator`, `parse`, `safeParse`, `parser`, `stringify`, `safeSerialize`, `serializer`, `clone`, `cloner`, `prune`, `pruner`, `random`, `randomGenerator`, `jsonSchema`, `standardSchema`) and all TypeScript types/tags. Runtime-only helpers moved to their dedicated `/runtime/*` subpaths (and remain available from the `@webergency-utils/typechecker/runtime` barrel):
   - `validateSchema`, `isSchema`, `assertSchema`, `assertGuardSchema`, `compileSchema`, `getOrCompileSchema` → `@webergency-utils/typechecker/runtime/schema-compiler`
