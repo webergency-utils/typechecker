@@ -6,6 +6,7 @@ import
     assertNotTypeParameter,
     bigIntLiteralText,
     BUFFER_LIKE,
+    buildStringMappingRegex,
     buildTemplateLiteralRegex,
     collectConstraintsFromProps,
     enumMemberTypes,
@@ -18,6 +19,8 @@ import
     MergedPropInfo,
     ParsedConstraint,
     peelTaggedIntersection,
+    regexNeedsUnicodeFlag,
+    resolveAmbientBuiltinName,
     safePropAccess,
     stripUndefinedFromUnion,
     tryMergeObjectTypes,
@@ -404,24 +407,48 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
             if( tagged && rawMembers.length >= 4 )
             {
                 const cases: string[] = [];
+                const tagsByArmType = new Map<ts.Type, ( string | number | boolean )[]>();
 
-                for( let i = 0; i < rawMembers.length; i++ )
+                for( const arm of tagged.arms )
                 {
-                    const armExpr = emitGuard( rawMembers[i], 'u', state );
+                    let list = tagsByArmType.get( arm.type );
+
+                    if( !list )
+                    {
+                        list = [];
+                        tagsByArmType.set( arm.type, list );
+                    }
+
+                    list.push( arm.tag );
+                }
+
+                for( const [ armType, tags ] of tagsByArmType.entries())
+                {
+                    const armExpr = emitGuard( armType, 'u', state );
 
                     if( armExpr === undefined ){ return undefined }
 
-                    const tagLit = typeof tagged.arms[i].tag === 'string'
-                        ? JSON.stringify( tagged.arms[i].tag )
-                        : String( tagged.arms[i].tag );
-                    cases.push( `case ${tagLit}: return ${armExpr};` );
+                    const labels = tags.map( tag =>
+                    {
+                        const tagLit = typeof tag === 'string'
+                            ? JSON.stringify( tag )
+                            : String( tag );
+
+                        return `case ${tagLit}:`;
+                    }).join( ' ' );
+                    cases.push( `${labels} return ${armExpr};` );
                 }
 
                 const discFn = nextVar( state, 'tu' );
                 const keyJson = JSON.stringify( tagged.key );
                 const discAcc = safePropAccess( 'u', tagged.key );
+                const nullChecks = [
+                    tagged.hasNull ? 'if( u === null ) return true;' : '',
+                    tagged.hasUndefined ? 'if( u === undefined ) return true;' : ''
+                ].filter( Boolean ).join( ' ' );
+                const nullPrefix = nullChecks ? `${nullChecks} ` : '';
                 state.hoisted.push(
-                    `const ${discFn} = ( u ) => { if( !__tcRuntime.isPlainObject( u ) || !Object.hasOwn( u, ${keyJson} ) ) return false; switch( ${discAcc} ){ ${cases.join( ' ' )} default: return false; } };`
+                    `const ${discFn} = ( u ) => { ${nullPrefix}if( !__tcRuntime.isPlainObject( u ) || !Object.hasOwn( u, ${keyJson} ) ) return false; switch( ${discAcc} ){ ${cases.join( ' ' )} default: return false; } };`
                 );
                 result = `${discFn}( ${varExpr} )`;
             }
@@ -574,10 +601,11 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
         type.getSymbol()?.name === 'Promise' ||
         type.getSymbol()?.name === 'File' ||
         type.getSymbol()?.name === 'Blob' ||
-        Boolean( type.getSymbol()?.name && BUFFER_LIKE.has( type.getSymbol()!.name ))
+        Boolean( type.getSymbol()?.name && BUFFER_LIKE.has( type.getSymbol()!.name )) ||
+        resolveAmbientBuiltinName( type ) !== undefined
     )
     {
-        const ctorName = JSON.stringify( type.getSymbol()!.name );
+        const ctorName = JSON.stringify( resolveAmbientBuiltinName( type ) ?? type.getSymbol()!.name );
         result = `( typeof globalThis[${ctorName}] === 'function' && ${varExpr} instanceof globalThis[${ctorName}] )`;
     }
     else if( flags & ts.TypeFlags.Null )
@@ -590,27 +618,58 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
     }
     else if( flags & ts.TypeFlags.StringMapping )
     {
-        const kind = typeSymbolName( type );
+        const smType = type as ts.StringMappingType;
+        const kind = typeSymbolName( smType );
+        const inner = smType.type;
+        const innerFlags = inner && typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
+        const innerMapping = ( innerFlags & ts.TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
+        let baseCond: string;
 
-        if( kind === 'Uppercase' )
+        if( kind === 'Capitalize' && innerMapping === 'Lowercase' )
         {
-            result = `( typeof ${varExpr} === 'string' && ${varExpr} === ${varExpr}.toUpperCase() )`;
+            baseCond = `typeof ${varExpr} === 'string' && ( ${varExpr}.length === 0 || ( ${varExpr}.charAt( 0 ) === ${varExpr}.charAt( 0 ).toUpperCase() && ${varExpr}.slice( 1 ) === ${varExpr}.slice( 1 ).toLowerCase() ) )`;
+        }
+        else if( kind === 'Uncapitalize' && innerMapping === 'Uppercase' )
+        {
+            baseCond = `typeof ${varExpr} === 'string' && ( ${varExpr}.length === 0 || ( ${varExpr}.charAt( 0 ) === ${varExpr}.charAt( 0 ).toLowerCase() && ${varExpr}.slice( 1 ) === ${varExpr}.slice( 1 ).toUpperCase() ) )`;
+        }
+        else if( kind === 'Uppercase' )
+        {
+            baseCond = `typeof ${varExpr} === 'string' && ${varExpr} === ${varExpr}.toUpperCase()`;
         }
         else if( kind === 'Lowercase' )
         {
-            result = `( typeof ${varExpr} === 'string' && ${varExpr} === ${varExpr}.toLowerCase() )`;
+            baseCond = `typeof ${varExpr} === 'string' && ${varExpr} === ${varExpr}.toLowerCase()`;
         }
         else if( kind === 'Capitalize' )
         {
-            result = `( typeof ${varExpr} === 'string' && ( ${varExpr}.length === 0 || ${varExpr}.charAt( 0 ) === ${varExpr}.charAt( 0 ).toUpperCase() ) )`;
+            baseCond = `typeof ${varExpr} === 'string' && ( ${varExpr}.length === 0 || ${varExpr}.charAt( 0 ) === ${varExpr}.charAt( 0 ).toUpperCase() )`;
         }
         else if( kind === 'Uncapitalize' )
         {
-            result = `( typeof ${varExpr} === 'string' && ( ${varExpr}.length === 0 || ${varExpr}.charAt( 0 ) === ${varExpr}.charAt( 0 ).toLowerCase() ) )`;
+            baseCond = `typeof ${varExpr} === 'string' && ( ${varExpr}.length === 0 || ${varExpr}.charAt( 0 ) === ${varExpr}.charAt( 0 ).toLowerCase() )`;
         }
         else
         {
-            result = `( typeof ${varExpr} === 'string' )`;
+            baseCond = `typeof ${varExpr} === 'string'`;
+        }
+
+        if( inner && !innerMapping && ( innerFlags & ts.TypeFlags.String ) === 0 )
+        {
+            const regexStr = buildStringMappingRegex( smType, true );
+
+            if( !isSafeRegexSource( regexStr )){ return undefined }
+
+            const reVar = nextVar( state, 're' );
+            const reExpr = regexNeedsUnicodeFlag( regexStr )
+                ? `new RegExp( ${JSON.stringify( regexStr )}, 'u' )`
+                : `__tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} )`;
+            state.hoisted.push( `const ${reVar} = ${reExpr};` );
+            result = `( ${baseCond} && Boolean( ${reVar} ) && __tcRuntime.testRegex( ${reVar}, ${varExpr} ) )`;
+        }
+        else
+        {
+            result = `( ${baseCond} )`;
         }
     }
     else if( flags & ts.TypeFlags.String )
@@ -639,12 +698,15 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
     }
     else if( flags & ts.TypeFlags.TemplateLiteral )
     {
-        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType );
+        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true );
 
         if( !isSafeRegexSource( regexStr )){ return undefined }
 
         const reVar = nextVar( state, 're' );
-        state.hoisted.push( `const ${reVar} = __tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} );` );
+        const reExpr = regexNeedsUnicodeFlag( regexStr )
+            ? `new RegExp( ${JSON.stringify( regexStr )}, 'u' )`
+            : `__tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} )`;
+        state.hoisted.push( `const ${reVar} = ${reExpr};` );
         result = `( typeof ${varExpr} === 'string' && Boolean( ${reVar} ) && __tcRuntime.testRegex( ${reVar}, ${varExpr} ) )`;
     }
     else if( type.isStringLiteral())

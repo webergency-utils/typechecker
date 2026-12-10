@@ -3,19 +3,27 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import ts from 'typescript';
 import transformer from './transformer.js';
+import {
+    collectStaticConstraintDiagnostics,
+    registerExtraImportSpecifiers
+} from './engine/staticAsserts.js';
 
 export interface TypecheckerBundlerOptions
 {
     /** Path to `tsconfig.json` (defaults to `tsconfig.json` in `cwd`). */
-    tsconfig?  : string
+    tsconfig?         : string
     /** Working directory used to locate `tsconfig.json` (defaults to `process.cwd()`). */
-    cwd?       : string
+    cwd?              : string
     /** File filter regex or predicate (defaults to `/\.(?:ts|tsx|mts|cts)$/`). */
-    include?   : RegExp | (( id: string ) => boolean )
+    include?          : RegExp | (( id: string ) => boolean )
     /** File exclusion regex or predicate (defaults to `/node_modules/`). */
-    exclude?   : RegExp | (( id: string ) => boolean )
+    exclude?          : RegExp | (( id: string ) => boolean )
     /** When `true`, also transpile TypeScript syntax to JavaScript after AOT macro expansion. */
-    transpile? : boolean
+    transpile?        : boolean
+    /** When `true`, emit static `90001`/`90002`/`90003` diagnostics during bundler transforms (default `false`). */
+    diagnostics?      : boolean
+    /** Additional module specifiers (e.g. re-export wrapper modules) that should trigger transformation. */
+    importSpecifiers? : string[]
 }
 
 export interface TransformOutput
@@ -28,14 +36,67 @@ export interface BundlerTransformerController
 {
     transform     : ( code: string, id: string ) => TransformOutput | null
     invalidate    : ( id?: string ) => void
-    getWatchFiles : () => string[]
+    getWatchFiles : ( filePath?: string ) => string[]
+}
+
+export class TypecheckerDiagnosticError extends Error
+{
+    public readonly diagnostics : ts.Diagnostic[];
+
+    constructor( diagnostics: ts.Diagnostic[])
+    {
+        super( diagnostics.map( formatStaticDiagnostic ).join( '\n' ));
+        this.name = 'TypecheckerDiagnosticError';
+        this.diagnostics = diagnostics;
+    }
+}
+
+function formatStaticDiagnostic( d: ts.Diagnostic ): string
+{
+    const message = ts.flattenDiagnosticMessageText( d.messageText, '\n' );
+
+    if( d.file && typeof d.start === 'number' )
+    {
+        const pos = d.file.getLineAndCharacterOfPosition( d.start );
+
+        return `${d.file.fileName}:${pos.line + 1}:${pos.character + 1} - error TS${d.code}: ${message}`;
+    }
+
+    return `error TS${d.code}: ${message}`;
+}
+
+function toEsbuildError( d: ts.Diagnostic )
+{
+    const text = `[TS${d.code}] ${ts.flattenDiagnosticMessageText( d.messageText, '\n' )}`;
+
+    if( d.file && typeof d.start === 'number' )
+    {
+        const pos = d.file.getLineAndCharacterOfPosition( d.start );
+        const lineStarts = d.file.getLineStarts();
+        const lineStart = lineStarts[pos.line] ?? 0;
+        const nextLineStart = pos.line + 1 < lineStarts.length ? lineStarts[pos.line + 1] : d.file.text.length;
+        const lineText = d.file.text.slice( lineStart, nextLineStart ).replace( /\r?\n$/, '' );
+
+        return {
+            text,
+            location : {
+                file   : d.file.fileName,
+                line   : pos.line + 1,
+                column : pos.character,
+                length : d.length ?? 0,
+                lineText
+            }
+        };
+    }
+
+    return { text };
 }
 
 const DEFAULT_INCLUDE_RE = /\.(?:ts|tsx|mts|cts)$/;
 const DEFAULT_EXCLUDE_RE = /(?:^|[/\\])node_modules(?:[/\\]|$)/;
 const RELATIVE_INDEX_SPECIFIER_RE = /['"]((?:\.\.?\/)+(?:(?:src|dist)\/)?index(?:\.(?:js|cjs|mjs|ts|mts|cts))?)['"]/g;
 const VLQ_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const HOISTED_LINE_RE = /^(?:import \* as __tc|const __(?:val|is|ser|parse|clone|prune|rand|schema)_|const validators(?:_\d+)? = __tc)/;
+const HOISTED_LINE_RE = /^(?:import \* as __tc|import (?:\{[^}]*\bas\s+)?__tc_fn_|const __(?:val|is|ser|parse|clone|prune|rand|schema)_|const validators(?:_\d+)? = __tc)/;
 const ANCHOR_PREFIX_RE = /^((?:export\s+)?(?:default\s+)?(?:async\s+)?(?:const|let|var|function|class|return)\b[^=({]*)/;
 
 export interface SourceMapV3
@@ -297,6 +358,181 @@ function composeTranspiledSourceMap(
     };
 }
 
+interface DecodedSegment
+{
+    genCol    : number
+    sourceIdx : number
+    origLine  : number
+    origCol   : number
+    nameIdx?  : number
+}
+
+function decodeMappingsLines( mappings: string ): DecodedSegment[][]
+{
+    const lines = mappings.split( ';' );
+    const decoded: DecodedSegment[][] = [];
+    let sourceIdx = 0;
+    let origLine = 0;
+    let origCol = 0;
+    let nameIdx = 0;
+
+    for( const line of lines )
+    {
+        const lineSegs: DecodedSegment[] = [];
+
+        if( line )
+        {
+            let genCol = 0;
+
+            for( const seg of line.split( ',' ))
+            {
+                if( !seg ){ continue }
+
+                const fields = decodeVlqSegment( seg );
+
+                if( fields.length === 0 ){ continue }
+
+                genCol += fields[0];
+
+                if( fields.length < 4 ){ continue }
+
+                sourceIdx += fields[1];
+                origLine += fields[2];
+                origCol += fields[3];
+
+                if( fields.length >= 5 )
+                {
+                    nameIdx += fields[4];
+                    lineSegs.push({ genCol, sourceIdx, origLine, origCol, nameIdx });
+                }
+                else
+                {
+                    lineSegs.push({ genCol, sourceIdx, origLine, origCol });
+                }
+            }
+        }
+
+        decoded.push( lineSegs );
+    }
+
+    return decoded;
+}
+
+function findInnerSegment( lineSegs: DecodedSegment[] | undefined, col: number ): DecodedSegment | undefined
+{
+    if( !lineSegs || lineSegs.length === 0 ){ return undefined }
+
+    let best: DecodedSegment | undefined;
+
+    for( const seg of lineSegs )
+    {
+        if( seg.genCol <= col )
+        {
+            best = seg;
+        }
+        else
+        {
+            break;
+        }
+    }
+
+    return best ?? lineSegs[0];
+}
+
+/** Compose an outer V3 source map (`source -> output`) with an upstream inner V3 source map (`original -> source`). */
+export function composeSourceMaps( outerMap: SourceMapV3, innerMap: SourceMapV3 ): SourceMapV3
+{
+    const innerLines = decodeMappingsLines( innerMap.mappings || '' );
+    const outerLines = decodeMappingsLines( outerMap.mappings || '' );
+    const outLines: string[] = [];
+
+    let hasPrev = false;
+    let prevSourceIdx = 0;
+    let prevOrigLine = 0;
+    let prevOrigCol = 0;
+    let prevNameIdx = 0;
+
+    for( const outerLine of outerLines )
+    {
+        let prevGenCol = 0;
+        const outSegs: string[] = [];
+
+        for( const seg of outerLine )
+        {
+            const innerSeg = findInnerSegment( innerLines[seg.origLine], seg.origCol );
+
+            if( !innerSeg ){ continue }
+
+            const genColDelta = seg.genCol - prevGenCol;
+            const srcDelta = hasPrev ? innerSeg.sourceIdx - prevSourceIdx : innerSeg.sourceIdx;
+            const origLineDelta = hasPrev ? innerSeg.origLine - prevOrigLine : innerSeg.origLine;
+            const origColDelta = hasPrev ? innerSeg.origCol - prevOrigCol : innerSeg.origCol;
+
+            let encoded =
+                encodeVlq( genColDelta ) +
+                encodeVlq( srcDelta ) +
+                encodeVlq( origLineDelta ) +
+                encodeVlq( origColDelta );
+
+            if( innerSeg.nameIdx !== undefined )
+            {
+                const nameDelta = hasPrev ? innerSeg.nameIdx - prevNameIdx : innerSeg.nameIdx;
+                encoded += encodeVlq( nameDelta );
+                prevNameIdx = innerSeg.nameIdx;
+            }
+
+            outSegs.push( encoded );
+            prevGenCol = seg.genCol;
+            prevSourceIdx = innerSeg.sourceIdx;
+            prevOrigLine = innerSeg.origLine;
+            prevOrigCol = innerSeg.origCol;
+            hasPrev = true;
+        }
+
+        outLines.push( outSegs.join( ',' ));
+    }
+
+    return {
+        version        : 3,
+        file           : outerMap.file || innerMap.file || '',
+        sources        : Array.isArray( innerMap.sources ) ? innerMap.sources : outerMap.sources,
+        sourcesContent : Array.isArray( innerMap.sourcesContent ) ? innerMap.sourcesContent : outerMap.sourcesContent,
+        names          : Array.isArray( innerMap.names ) ? innerMap.names : [],
+        mappings       : outLines.join( ';' )
+    };
+}
+
+const WEBPACK_CONTROLLER_REGISTRY_SYMBOL = Symbol.for( '@webergency-utils/typechecker/webpackControllers' );
+
+function getWebpackControllerRegistry(): Map<string, BundlerTransformerController>
+{
+    const g = globalThis as Record<PropertyKey, any>;
+
+    if( !g[WEBPACK_CONTROLLER_REGISTRY_SYMBOL])
+    {
+        g[WEBPACK_CONTROLLER_REGISTRY_SYMBOL] = new Map<string, BundlerTransformerController>();
+    }
+
+    return g[WEBPACK_CONTROLLER_REGISTRY_SYMBOL] as Map<string, BundlerTransformerController>;
+}
+
+let webpackControllerSeq = 0;
+
+/** Register a bundler controller under a JSON-serializable key (compatible with Webpack 5 persistent cache & Rspack). */
+export function registerWebpackController( controller: BundlerTransformerController ): string
+{
+    const key = `tc_wp_${++webpackControllerSeq}_${Math.random().toString( 36 ).slice( 2, 10 )}`;
+    getWebpackControllerRegistry().set( key, controller );
+
+    return key;
+}
+
+/** Look up a previously registered Webpack controller by its serializable registry key. */
+export function getWebpackController( key: string ): BundlerTransformerController | undefined
+{
+    return getWebpackControllerRegistry().get( key );
+}
+
 function matchesFilter( filter: RegExp | (( id: string ) => boolean ), id: string ): boolean
 {
     return typeof filter === 'function' ? filter( id ) : filter.test( id );
@@ -355,7 +591,83 @@ export function shouldTransformFile(
 
     if( code.includes( 'typechecker' )){ return true }
 
+    if( options.importSpecifiers?.some( spec => spec.length > 0 && code.includes( spec )))
+    {
+        return true;
+    }
+
     return hasRelativeTypecheckerImport( code, cleanId );
+}
+
+const NON_INHERITED_REF_OPTIONS: ReadonlySet<string> = new Set([
+    'composite',
+    'outDir',
+    'rootDir',
+    'declarationDir',
+    'incremental',
+    'tsBuildInfoFile',
+    'configFilePath'
+]);
+
+function resolveProjectReferenceConfigPath( refPath: string ): string | undefined
+{
+    if( ts.sys.fileExists( refPath )){ return refPath }
+
+    const dirConfig = path.join( refPath, 'tsconfig.json' );
+
+    if( ts.sys.fileExists( dirConfig )){ return dirConfig }
+
+    return undefined;
+}
+
+function collectReferencedProjectFiles(
+    references : readonly ts.ProjectReference[],
+    fileNames  : Set<string>,
+    mergedOpts : ts.CompilerOptions,
+    visited    : Set<string>
+): void
+{
+    for( const ref of references )
+    {
+        const resolvedPath = resolveProjectReferenceConfigPath( ref.path );
+
+        if( !resolvedPath ){ continue }
+
+        const normRef = path.resolve( resolvedPath ).replace( /\\/g, '/' );
+
+        if( visited.has( normRef )){ continue }
+
+        visited.add( normRef );
+        const refConfigFile = ts.readConfigFile( resolvedPath, ts.sys.readFile );
+
+        if( refConfigFile.error ){ continue }
+
+        const refParsed = ts.parseJsonConfigFileContent(
+            refConfigFile.config,
+            ts.sys,
+            path.dirname( resolvedPath )
+        );
+
+        for( const fileName of refParsed.fileNames )
+        {
+            fileNames.add( fileName );
+        }
+
+        for( const [ key, value ] of Object.entries( refParsed.options ))
+        {
+            if( NON_INHERITED_REF_OPTIONS.has( key )){ continue }
+
+            if( mergedOpts[key] === undefined && value !== undefined )
+            {
+                mergedOpts[key] = value;
+            }
+        }
+
+        if( refParsed.projectReferences && refParsed.projectReferences.length > 0 )
+        {
+            collectReferencedProjectFiles( refParsed.projectReferences, fileNames, mergedOpts, visited );
+        }
+    }
 }
 
 function loadTsConfig( options: TypecheckerBundlerOptions ): ts.ParsedCommandLine
@@ -371,11 +683,27 @@ function loadTsConfig( options: TypecheckerBundlerOptions ): ts.ParsedCommandLin
 
         if( !configFile.error )
         {
-            return ts.parseJsonConfigFileContent(
+            const parsed = ts.parseJsonConfigFileContent(
                 configFile.config,
                 ts.sys,
                 path.dirname( configPath )
             );
+
+            if( parsed.projectReferences && parsed.projectReferences.length > 0 )
+            {
+                const fileNames = new Set<string>( parsed.fileNames );
+                const mergedOptions: ts.CompilerOptions = { ...parsed.options };
+                const visited = new Set<string>([ path.resolve( configPath ).replace( /\\/g, '/' ) ]);
+                collectReferencedProjectFiles( parsed.projectReferences, fileNames, mergedOptions, visited );
+
+                return {
+                    ...parsed,
+                    options   : mergedOptions,
+                    fileNames : [ ...fileNames ]
+                };
+            }
+
+            return parsed;
         }
     }
 
@@ -454,12 +782,10 @@ export function createBundlerTransformer(
         cachedProgram = undefined;
     };
 
-    const getWatchFiles = (): string[] =>
+    const watchCacheByProgram = new WeakMap<ts.Program, Map<string, string[]>>();
+
+    const collectAllProgramWatchFiles = ( prog: ts.Program ): string[] =>
     {
-        const prog = cachedProgram ?? lastProgram;
-
-        if( !prog ){ return [] }
-
         const watched: string[] = [];
 
         for( const sf of prog.getSourceFiles())
@@ -470,6 +796,83 @@ export function createBundlerTransformer(
         }
 
         return watched;
+    };
+
+    const getWatchFiles = ( filePath?: string ): string[] =>
+    {
+        const prog = cachedProgram ?? lastProgram;
+
+        if( !prog ){ return [] }
+
+        if( !filePath ){ return collectAllProgramWatchFiles( prog ) }
+
+        const normFile = path.resolve( filePath.split( '?' )[0]).replace( /\\/g, '/' );
+        let progCache = watchCacheByProgram.get( prog );
+
+        if( !progCache )
+        {
+            progCache = new Map<string, string[]>();
+            watchCacheByProgram.set( prog, progCache );
+        }
+
+        const cached = progCache.get( normFile );
+
+        if( cached ){ return cached }
+
+        const rootSf = prog.getSourceFile( normFile );
+
+        if( !rootSf ){ return collectAllProgramWatchFiles( prog ) }
+
+        const visited = new Set<string>();
+        const queue: ts.SourceFile[] = [rootSf];
+        visited.add( path.resolve( rootSf.fileName ).replace( /\\/g, '/' ));
+
+        while( queue.length > 0 )
+        {
+            const current = queue.shift()!;
+            const pre = ts.preProcessFile( current.text, true, true );
+
+            for( const imp of pre.importedFiles )
+            {
+                const resolved = ts.resolveModuleName(
+                    imp.fileName,
+                    current.fileName,
+                    compilerOptions,
+                    baseHost
+                ).resolvedModule;
+
+                if( !resolved?.resolvedFileName ){ continue }
+
+                const depNorm = path.resolve( resolved.resolvedFileName ).replace( /\\/g, '/' );
+
+                if( depNorm.includes( 'node_modules' ) || visited.has( depNorm )){ continue }
+
+                visited.add( depNorm );
+                const depSf = prog.getSourceFile( depNorm ) ?? prog.getSourceFile( resolved.resolvedFileName );
+
+                if( depSf ){ queue.push( depSf ) }
+            }
+
+            for( const ref of pre.referencedFiles )
+            {
+                const depNorm = path.resolve( path.dirname( current.fileName ), ref.fileName ).replace( /\\/g, '/' );
+
+                if( depNorm.includes( 'node_modules' ) || visited.has( depNorm )){ continue }
+
+                const depSf = prog.getSourceFile( depNorm );
+
+                if( depSf )
+                {
+                    visited.add( depNorm );
+                    queue.push( depSf );
+                }
+            }
+        }
+
+        const result = [ ...visited ];
+        progCache.set( normFile, result );
+
+        return result;
     };
 
     const transform = ( code: string, id: string ): TransformOutput | null =>
@@ -507,6 +910,21 @@ export function createBundlerTransformer(
 
         if( !sourceFile ){ return null }
 
+        if( options.importSpecifiers && options.importSpecifiers.length > 0 )
+        {
+            registerExtraImportSpecifiers( sourceFile, options.importSpecifiers );
+        }
+
+        if( options.diagnostics )
+        {
+            const diags = collectStaticConstraintDiagnostics( sourceFile, cachedProgram.getTypeChecker());
+
+            if( diags.length > 0 )
+            {
+                throw new TypecheckerDiagnosticError( diags );
+            }
+        }
+
         const transformResult = ts.transform(
             sourceFile,
             [ transformer( cachedProgram, { skipDiagnostics : true }) ],
@@ -514,6 +932,8 @@ export function createBundlerTransformer(
         );
         const transformedSf = transformResult.transformed[0] as ts.SourceFile;
         transformResult.dispose();
+
+        if( transformedSf === sourceFile ){ return null }
 
         const printer = ts.createPrinter({ newLine : ts.NewLineKind.LineFeed });
         const printed = printer.printFile( transformedSf );
@@ -530,12 +950,13 @@ export function createBundlerTransformer(
                 },
                 fileName : cleanId
             });
+            const transpiledCode = transpiled.outputText.replace( /\r?\n?\/\/# sourceMappingURL=[^\r\n]*\s*$/, '' );
 
             return {
-                code : transpiled.outputText,
+                code : transpiledCode,
                 map  : transpiled.sourceMapText
                     ? composeTranspiledSourceMap( transpiled.sourceMapText, code, printed, cleanId )
-                    : buildDirectSourceMap( code, transpiled.outputText, cleanId )
+                    : buildDirectSourceMap( code, transpiledCode, cleanId )
             };
         }
 
@@ -548,13 +969,37 @@ export function createBundlerTransformer(
     return { transform, invalidate, getWatchFiles };
 }
 
-function addPluginWatchFiles( pluginCtx: any, controller: BundlerTransformerController ): void
+function addPluginWatchFiles( pluginCtx: any, controller: BundlerTransformerController, filePath?: string ): void
 {
     if( typeof pluginCtx?.addWatchFile !== 'function' ){ return }
 
-    for( const dep of controller.getWatchFiles())
+    for( const dep of controller.getWatchFiles( filePath ))
     {
         pluginCtx.addWatchFile( dep );
+    }
+}
+
+function runPluginTransform(
+    pluginCtx  : any,
+    controller : BundlerTransformerController,
+    code       : string,
+    id         : string
+): TransformOutput | null
+{
+    try
+    {
+        return controller.transform( code, id );
+    }
+    catch( err )
+    {
+        if( err instanceof TypecheckerDiagnosticError && typeof pluginCtx?.error === 'function' )
+        {
+            pluginCtx.error( err.message );
+
+            return null;
+        }
+
+        throw err;
     }
 }
 
@@ -578,21 +1023,83 @@ function resolveWebpackLoaderPath(): string
 export function typecheckerVite( options: TypecheckerBundlerOptions = {})
 {
     const controller = createBundlerTransformer( options );
+    const transformedFiles = new Set<string>();
 
     return {
         name    : 'webergency-typechecker',
         enforce : 'pre' as const,
         transform( this: any, code: string, id: string )
         {
-            const res = controller.transform( code, id );
+            const res = runPluginTransform( this, controller, code, id );
 
-            if( res ){ addPluginWatchFiles( this, controller ) }
+            if( res )
+            {
+                const cleanId = path.resolve( id.split( '?' )[0]).replace( /\\/g, '/' );
+                transformedFiles.add( cleanId );
+                addPluginWatchFiles( this, controller, cleanId );
+            }
 
             return res;
         },
-        handleHotUpdate( ctx: { file : string })
+        handleHotUpdate( ctx: { file : string, server? : any, modules? : any[] })
         {
+            const changedFile = path.resolve( ctx.file.split( '?' )[0]).replace( /\\/g, '/' );
+            const affectedConsumers: string[] = [];
+
+            for( const consumerId of transformedFiles )
+            {
+                if( consumerId === changedFile ){ continue }
+
+                const deps = controller.getWatchFiles( consumerId );
+
+                if( deps.length === 0 || deps.includes( changedFile ) || changedFile.endsWith( '.d.ts' ))
+                {
+                    affectedConsumers.push( consumerId );
+                }
+            }
+
             controller.invalidate( ctx.file );
+
+            const moduleGraph = ctx.server?.moduleGraph;
+
+            if( !moduleGraph || affectedConsumers.length === 0 ){ return }
+
+            const affected = new Set<any>();
+
+            for( const consumerId of affectedConsumers )
+            {
+                const byFile = typeof moduleGraph.getModulesByFile === 'function'
+                    ? moduleGraph.getModulesByFile( consumerId )
+                    : undefined;
+
+                if( byFile )
+                {
+                    for( const mod of byFile )
+                    {
+                        moduleGraph.invalidateModule?.( mod );
+                        affected.add( mod );
+                    }
+                }
+                else if( typeof moduleGraph.getModuleById === 'function' )
+                {
+                    const mod = moduleGraph.getModuleById( consumerId );
+
+                    if( mod )
+                    {
+                        moduleGraph.invalidateModule?.( mod );
+                        affected.add( mod );
+                    }
+                }
+            }
+
+            if( affected.size > 0 )
+            {
+                const combined = new Set<any>( ctx.modules || []);
+
+                for( const mod of affected ){ combined.add( mod ) }
+
+                return [ ...combined ];
+            }
         }
     };
 }
@@ -606,9 +1113,9 @@ export function typecheckerRollup( options: TypecheckerBundlerOptions = {})
         name : 'webergency-typechecker',
         transform( this: any, code: string, id: string )
         {
-            const res = controller.transform( code, id );
+            const res = runPluginTransform( this, controller, code, id );
 
-            if( res ){ addPluginWatchFiles( this, controller ) }
+            if( res ){ addPluginWatchFiles( this, controller, id ) }
 
             return res;
         },
@@ -624,25 +1131,67 @@ export function typecheckerEsbuild( options: TypecheckerBundlerOptions = {})
 {
     const controller = createBundlerTransformer( options );
     const filter = options.include instanceof RegExp ? options.include : DEFAULT_INCLUDE_RE;
+    const include = options.include ?? DEFAULT_INCLUDE_RE;
+    const exclude = options.exclude ?? DEFAULT_EXCLUDE_RE;
 
     return {
         name : 'webergency-typechecker',
-        setup( build: { onLoad : ( opts: { filter : RegExp }, cb: ( args: { path : string }) => any ) => void })
+        setup( build: {
+            onStart? : ( cb: () => void ) => void
+            onLoad   : ( opts: { filter : RegExp, namespace? : string }, cb: ( args: { path : string }) => any ) => void
+        })
         {
-            build.onLoad({ filter }, ( args: { path : string }) =>
+            if( typeof build.onStart === 'function' )
             {
+                build.onStart(() =>
+                {
+                    controller.invalidate();
+                });
+            }
+
+            build.onLoad({ filter, namespace : 'file' }, ( args: { path : string }) =>
+            {
+                const cleanId = args.path.split( '?' )[0].replace( /\\/g, '/' );
+
+                if( !matchesFilter( include, cleanId ) || matchesFilter( exclude, cleanId ))
+                {
+                    return null;
+                }
+
                 const raw = fs.readFileSync( args.path, 'utf8' );
-                const res = controller.transform( raw, args.path );
+                let res: TransformOutput | null;
+
+                try
+                {
+                    res = controller.transform( raw, args.path );
+                }
+                catch( err )
+                {
+                    if( err instanceof TypecheckerDiagnosticError )
+                    {
+                        return { errors : err.diagnostics.map( toEsbuildError ) };
+                    }
+
+                    throw err;
+                }
 
                 if( !res ){ return null }
 
                 const ext = path.extname( args.path ).toLowerCase();
-                const loader = ext === '.tsx' ? 'tsx' : 'ts';
+                const loader = ext === '.tsx' ? 'tsx' : ( options.transpile ? 'js' : 'ts' );
+                let contents = res.code;
+
+                if( res.map )
+                {
+                    const mapJson = typeof res.map === 'string' ? res.map : JSON.stringify( res.map );
+                    const encoded = Buffer.from( mapJson, 'utf8' ).toString( 'base64' );
+                    contents = `${contents}\n//# sourceMappingURL=data:application/json;base64,${encoded}\n`;
+                }
 
                 return {
-                    contents   : res.code,
+                    contents,
                     loader,
-                    watchFiles : controller.getWatchFiles()
+                    watchFiles : controller.getWatchFiles( args.path )
                 };
             });
         }
@@ -653,6 +1202,7 @@ export function typecheckerEsbuild( options: TypecheckerBundlerOptions = {})
 export function typecheckerWebpack( options: TypecheckerBundlerOptions = {})
 {
     const controller = createBundlerTransformer( options );
+    const controllerKey = registerWebpackController( controller );
     const include = options.include ?? DEFAULT_INCLUDE_RE;
     const exclude = options.exclude ?? DEFAULT_EXCLUDE_RE;
 
@@ -670,7 +1220,7 @@ export function typecheckerWebpack( options: TypecheckerBundlerOptions = {})
                 use     : [
                     {
                         loader  : resolveWebpackLoaderPath(),
-                        options : { controller }
+                        options : { controllerKey }
                     }
                 ]
             });

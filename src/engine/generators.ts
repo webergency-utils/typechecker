@@ -470,11 +470,24 @@ export function createArrayCheck( elementValidator: ts.Expression ): ts.Expressi
     return injectNodes( templateToAst( tpl ), { '__CHILD__' : elementValidator });
 }
 
-export function createStringMappingCheck( mappingName: string | undefined, expected: string ): ts.Expression
+export function createStringMappingCheck(
+    mappingName     : string | undefined,
+    expected        : string,
+    innerMapping?   : string,
+    innerPattern?   : string
+): ts.Expression
 {
     let cond = 'typeof v === "string"';
 
-    if( mappingName === 'Uppercase' )
+    if( mappingName === 'Capitalize' && innerMapping === 'Lowercase' )
+    {
+        cond = 'typeof v === "string" && (v.length === 0 || (v.charAt(0) === v.charAt(0).toUpperCase() && v.slice(1) === v.slice(1).toLowerCase()))';
+    }
+    else if( mappingName === 'Uncapitalize' && innerMapping === 'Uppercase' )
+    {
+        cond = 'typeof v === "string" && (v.length === 0 || (v.charAt(0) === v.charAt(0).toLowerCase() && v.slice(1) === v.slice(1).toUpperCase()))';
+    }
+    else if( mappingName === 'Uppercase' )
     {
         cond = 'typeof v === "string" && v === v.toUpperCase()';
     }
@@ -491,6 +504,14 @@ export function createStringMappingCheck( mappingName: string | undefined, expec
         cond = 'typeof v === "string" && (v.length === 0 || v.charAt(0) === v.charAt(0).toLowerCase())';
     }
 
+    if( innerPattern )
+    {
+        const flagsArg = ( innerPattern.includes( '\\p{' ) || innerPattern.includes( '\\P{' )) ? ', "u"' : '';
+        const tpl = `((re) => (v, path, ctx) => { if (!(${cond} && re.test(v))) { ctx.success = false; ctx.errors.push({ path, error: ${JSON.stringify( `Type<${expected}>` )} }); } return v; })(validators.safeRegExp(${JSON.stringify( innerPattern )}${flagsArg}))`;
+
+        return templateToAst( tpl );
+    }
+
     const tpl = `(v, path, ctx) => { if (!(${cond})) { ctx.success = false; ctx.errors.push({ path, error: ${JSON.stringify( `Type<${expected}>` )} }); } return v; }`;
 
     return templateToAst( tpl );
@@ -498,7 +519,8 @@ export function createStringMappingCheck( mappingName: string | undefined, expec
 
 export function createTemplateLiteralCheck( regexStr: string, expected: string ): ts.Expression 
 {
-    const tpl = `(v, path, ctx) => validators.templateLiteral(v, path, ctx, validators.safeRegExp(${JSON.stringify( regexStr )}), ${JSON.stringify( expected )})`;
+    const flagsArg = ( regexStr.includes( '\\p{' ) || regexStr.includes( '\\P{' )) ? ', "u"' : '';
+    const tpl = `(v, path, ctx) => validators.templateLiteral(v, path, ctx, validators.safeRegExp(${JSON.stringify( regexStr )}${flagsArg}), ${JSON.stringify( expected )})`;
 
     return templateToAst( tpl );
 }

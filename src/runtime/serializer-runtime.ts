@@ -16,12 +16,52 @@ import { getCachedPattern, testRegex } from './regex.js';
 export { isPlainObject, getCachedPattern, testRegex };
 import type { CasingFormat } from './casing.js';
 
+let serUnionProbeDepth = 0;
+
+const SERIALIZATION_ERROR_BRAND = Symbol.for( '@webergency-utils/typechecker:SerializationError' );
+
 export class SerializationError extends Error
 {
-    constructor( public readonly path: string, message: string )
+    public readonly [SERIALIZATION_ERROR_BRAND] = true;
+    public readonly path : string;
+
+    public constructor( path: string, message: string )
     {
-        super( path ? `Serialization error at "${path}": ${message}` : message );
+        const msg = path ? `Serialization error at "${path}": ${message}` : message;
+
+        if( serUnionProbeDepth > 0 )
+        {
+            const prevLimit = Error.stackTraceLimit;
+            Error.stackTraceLimit = 0;
+
+            try
+            {
+                super( msg );
+            }
+            finally
+            {
+                Error.stackTraceLimit = prevLimit;
+            }
+        }
+        else
+        {
+            super( msg );
+        }
+
         this.name = 'SerializationError';
+        this.path = path;
+    }
+
+    public static [Symbol.hasInstance]( instance: unknown ): boolean
+    {
+        if( this !== SerializationError )
+        {
+            return Function.prototype[Symbol.hasInstance].call( this, instance );
+        }
+
+        return typeof instance === 'object' &&
+            instance !== null &&
+            ( instance as Record<symbol, unknown> )[SERIALIZATION_ERROR_BRAND] === true;
     }
 }
 
@@ -113,11 +153,18 @@ export function checkPlainObject( val: any, path = '' ): void
     }
 }
 
-function leafQueryValue( expr: any ): string
+const MAX_QUERY_DEPTH = 128;
+
+function leafQueryValue( expr: any, path: string ): string
 {
     if( expr == null ){ return '' }
 
-    if( expr instanceof Date ){ return expr.toISOString() }
+    if( expr instanceof Date )
+    {
+        if( Number.isNaN( expr.getTime())){ throw new SerializationError( path, 'Type<Date>' ) }
+
+        return expr.toISOString();
+    }
 
     if( expr instanceof URL ){ return expr.href }
 
@@ -126,49 +173,79 @@ function leafQueryValue( expr: any ): string
     return String( expr );
 }
 
+function appendQueryAnyInner(
+    params   : string[],
+    val      : any,
+    prefix   : string,
+    visiting : WeakSet<object>,
+    depth    : number
+): void
+{
+    if( val === undefined || typeof val === 'function' || typeof val === 'symbol' ){ return }
+
+    if( val === null || typeof val !== 'object' || val instanceof Date || val instanceof URL )
+    {
+        params.push( encodeURIComponent( prefix ) + '=' + encodeURIComponent( leafQueryValue( val, prefix )));
+
+        return;
+    }
+
+    if( depth > MAX_QUERY_DEPTH )
+    {
+        throw new SerializationError( prefix, 'Maximum recursion depth exceeded' );
+    }
+
+    if( visiting.has( val ))
+    {
+        throw new SerializationError( prefix, 'Circular reference detected' );
+    }
+
+    visiting.add( val );
+
+    try
+    {
+        if( Array.isArray( val ))
+        {
+            for( const item of val )
+            {
+                appendQueryAnyInner( params, item, prefix + '[]', visiting, depth + 1 );
+            }
+
+            return;
+        }
+
+        let wrote = false;
+
+        for( const k of Object.keys( val ))
+        {
+            const entry = val[k];
+
+            if( entry === undefined || typeof entry === 'function' || typeof entry === 'symbol' ){ continue }
+
+            wrote = true;
+            const child = prefix === '' ? k : prefix + '[' + k + ']';
+            appendQueryAnyInner( params, entry, child, visiting, depth + 1 );
+        }
+
+        // Empty object still needs a presence marker when nested under a key.
+        if( !wrote && prefix !== '' )
+        {
+            params.push( encodeURIComponent( prefix ) + '=' );
+        }
+    }
+    finally
+    {
+        visiting.delete( val );
+    }
+}
+
 /**
  * Deep-encode an opaque `any` / `unknown` value into `application/x-www-form-urlencoded` pairs
  * (objects → bracket keys, arrays → `[]`, scalars → one leaf).
  */
 export function appendQueryAny( params: string[], val: any, prefix: string ): void
 {
-    if( val === undefined || typeof val === 'function' || typeof val === 'symbol' ){ return }
-
-    if( val === null || typeof val !== 'object' || val instanceof Date || val instanceof URL )
-    {
-        params.push( encodeURIComponent( prefix ) + '=' + encodeURIComponent( leafQueryValue( val )));
-
-        return;
-    }
-
-    if( Array.isArray( val ))
-    {
-        for( const item of val )
-        {
-            appendQueryAny( params, item, prefix + '[]' );
-        }
-
-        return;
-    }
-
-    let wrote = false;
-
-    for( const k of Object.keys( val ))
-    {
-        const entry = val[k];
-
-        if( entry === undefined || typeof entry === 'function' || typeof entry === 'symbol' ){ continue }
-
-        wrote = true;
-        const child = prefix === '' ? k : prefix + '[' + k + ']';
-        appendQueryAny( params, entry, child );
-    }
-
-    // Empty object still needs a presence marker when nested under a key.
-    if( !wrote && prefix !== '' )
-    {
-        params.push( encodeURIComponent( prefix ) + '=' );
-    }
+    appendQueryAnyInner( params, val, prefix, new WeakSet<object>(), 0 );
 }
 
 export function serializeDate( val: Date | string | number, path = '' ): string
@@ -264,11 +341,15 @@ export function serializeBuffer( val: Uint8Array | ArrayBuffer | ArrayBufferView
             return `"${Buffer.from( bytes.buffer, bytes.byteOffset, bytes.byteLength ).toString( 'base64' )}"`;
         }
 
-        let bin = '';
+        const chunks: string[] = [];
 
-        for( let i = 0; i < bytes.length; i++ ){ bin += String.fromCharCode( bytes[i]) }
+        for( let i = 0; i < bytes.length; i += 8192 )
+        {
+            const slice = bytes.subarray( i, Math.min( i + 8192, bytes.length ));
+            chunks.push( String.fromCharCode( ...slice ));
+        }
 
-        return `"${btoa( bin )}"`;
+        return `"${btoa( chunks.join( '' ))}"`;
     }
 
     throw new SerializationError( path, 'Type<Buffer>' );
@@ -350,7 +431,9 @@ export function createSerializerProbeContext(): SerializerProbeContext
 export function runWithSerializerProbeContext<T>( ctx: SerializerProbeContext, fn: () => T ): T
 {
     const prev = probeStack;
+    const prevDepth = serUnionProbeDepth;
     probeStack = ctx.stack;
+    serUnionProbeDepth = 0;
 
     try
     {
@@ -359,6 +442,7 @@ export function runWithSerializerProbeContext<T>( ctx: SerializerProbeContext, f
     finally
     {
         probeStack = prev;
+        serUnionProbeDepth = prevDepth;
     }
 }
 
@@ -381,24 +465,14 @@ export function recordSerializerObjectStats( stripped: number, matched: number, 
     }
 }
 
-let serUnionProbeDepth = 0;
-let savedSerStackTraceLimit = 10;
-
 function enterSerUnionProbe(): void
 {
-    if( serUnionProbeDepth++ === 0 )
-    {
-        savedSerStackTraceLimit = Error.stackTraceLimit;
-        Error.stackTraceLimit = 0;
-    }
+    serUnionProbeDepth++;
 }
 
 function exitSerUnionProbe(): void
 {
-    if( --serUnionProbeDepth === 0 )
-    {
-        Error.stackTraceLimit = savedSerStackTraceLimit;
-    }
+    serUnionProbeDepth--;
 }
 
 export function serializeUnion(
@@ -756,13 +830,27 @@ export interface CompiledSerializer<T>
 }
 
 const REPLACER_INT_RE = /^-?\d+$/;
+const UNSAFE_INT_CANDIDATE_RE = /\d{16}/;
 
 export function applyJsonReplacer( json: string, replacer?: JsonReplacer ): string
 {
-    if( !replacer ){ return json }
+    if( typeof replacer !== 'function' ){ return json }
+
+    if( !UNSAFE_INT_CANDIDATE_RE.test( json ))
+    {
+        const out = JSON.stringify( JSON.parse( json ), replacer );
+
+        if( out === undefined )
+        {
+            throw new SerializationError( '', 'Replacer returned undefined at root' );
+        }
+
+        return out;
+    }
 
     const rawSources = new WeakMap<object, Record<string, string>>();
     let rootRawSource: string | undefined;
+    let hasRawSource = false;
 
     const parsed = JSON.parse( json, function( this: any, key: string, val: any, ctx?: { source? : string })
     {
@@ -773,6 +861,8 @@ export function applyJsonReplacer( json: string, replacer?: JsonReplacer ): stri
             REPLACER_INT_RE.test( ctx.source )
         )
         {
+            hasRawSource = true;
+
             if( key === '' )
             {
                 rootRawSource = ctx.source;
@@ -795,19 +885,21 @@ export function applyJsonReplacer( json: string, replacer?: JsonReplacer ): stri
     } as any );
 
     const rawJSON = ( JSON as any ).rawJSON as (( text: string ) => unknown ) | undefined;
-    const out = JSON.stringify( parsed, function( this: any, key: string, val: any )
-    {
-        const next = replacer.call( this, key, val );
-
-        if( next === val && typeof val === 'number' && !Number.isSafeInteger( val ) && typeof rawJSON === 'function' )
+    const out = hasRawSource && typeof rawJSON === 'function'
+        ? JSON.stringify( parsed, function( this: any, key: string, val: any )
         {
-            const src = key === '' ? rootRawSource : rawSources.get( this )?.[key];
+            const next = replacer.call( this, key, val );
 
-            if( src !== undefined ){ return rawJSON( src ) }
-        }
+            if( next === val && typeof val === 'number' && !Number.isSafeInteger( val ))
+            {
+                const src = key === '' ? rootRawSource : rawSources.get( this )?.[key];
 
-        return next;
-    });
+                if( src !== undefined ){ return rawJSON( src ) }
+            }
+
+            return next;
+        })
+        : JSON.stringify( parsed, replacer );
 
     if( out === undefined )
     {

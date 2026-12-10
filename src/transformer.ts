@@ -237,6 +237,37 @@ const TYPE_FUNCTIONS = [
     'randomGenerator'
 ];
 const VALIDATION_FUNCTIONS = ['is', 'assert', 'assertGuard', 'validate'];
+const INFER_VALUE_ARG_FUNCTIONS: ReadonlySet<string> = new Set([ 'clone', 'prune', 'stringify', 'safeSerialize' ]);
+
+function createDynamicUnionSelect(
+    specRef   : ts.Expression,
+    declRef   : ts.Expression,
+    optsIdent : ts.Identifier
+): ts.Expression
+{
+    const isObj = ts.factory.createBinaryExpression(
+        optsIdent,
+        ts.SyntaxKind.AmpersandAmpersandToken,
+        ts.factory.createBinaryExpression(
+            ts.factory.createTypeOfExpression( optsIdent ),
+            ts.SyntaxKind.EqualsEqualsEqualsToken,
+            ts.factory.createStringLiteral( 'object' )
+        )
+    );
+    const isDeclOrder = ts.factory.createBinaryExpression(
+        ts.factory.createPropertyAccessExpression( optsIdent, 'unionResolution' ),
+        ts.SyntaxKind.EqualsEqualsEqualsToken,
+        ts.factory.createStringLiteral( 'declaration-order' )
+    );
+
+    return ts.factory.createConditionalExpression(
+        ts.factory.createBinaryExpression( isObj, ts.SyntaxKind.AmpersandAmpersandToken, isDeclOrder ),
+        ts.factory.createToken( ts.SyntaxKind.QuestionToken ),
+        declRef,
+        ts.factory.createToken( ts.SyntaxKind.ColonToken ),
+        specRef
+    );
+}
 
 function runtimeCall( runtimeNs: string, method: string, args: ts.Expression[]): ts.CallExpression
 {
@@ -564,11 +595,29 @@ function parseUnionResolution(
     optsArg : ts.Expression | undefined,
     fnName  : string,
     checker : ts.TypeChecker
-): UnionResolution
+): { unionResolution : UnionResolution, needsRuntimeGuard : boolean }
 {
     assertNotMutableCompileOptions( optsArg, VALIDATE_COMPILE_KEYS, fnName, checker );
 
-    return extractUnionResolution( resolveOptionsObjectLiteral( optsArg, checker ), fnName, checker );
+    const objLit = resolveOptionsObjectLiteral( optsArg, checker );
+    const unionResolution = extractUnionResolution( objLit, fnName, checker );
+    let needsRuntimeGuard = false;
+
+    if( objLit )
+    {
+        needsRuntimeGuard = objLit.properties.some( ts.isSpreadAssignment );
+    }
+    else if( optsArg && !isUndefinedLiteral( optsArg ) && !isStringOnlyType( optsArg, checker ))
+    {
+        const extractedStr = extractStringValue( optsArg, checker );
+
+        if( extractedStr === undefined )
+        {
+            needsRuntimeGuard = true;
+        }
+    }
+
+    return { unionResolution, needsRuntimeGuard };
 }
 
 function parseSerializerOptions(
@@ -895,11 +944,28 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                     if( fnName && TYPE_FUNCTIONS.includes( fnName ))
                     {
                         const typeArg = node.typeArguments?.[0];
+                        let type: ts.Type | undefined;
 
                         if( typeArg )
                         {
                             const rawType = checker.getTypeFromTypeNode( typeArg );
-                            const type = wrapTypeNodeWithJsDoc( typeArg, rawType, checker );
+                            type = wrapTypeNodeWithJsDoc( typeArg, rawType, checker );
+                        }
+                        else if( INFER_VALUE_ARG_FUNCTIONS.has( fnName ) && node.arguments.length >= 1 )
+                        {
+                            if( fnName === 'clone' || fnName === 'prune' )
+                            {
+                                const sig = checker.getResolvedSignature( node );
+                                type = sig ? sig.getReturnType() : checker.getTypeAtLocation( node.arguments[0]);
+                            }
+                            else
+                            {
+                                type = checker.getTypeAtLocation( node.arguments[0]);
+                            }
+                        }
+
+                        if( type )
+                        {
                             const hash = getTypeHash( type );
 
                             if( fnName === 'serializer' || fnName === 'stringify' || fnName === 'safeSerialize' )
@@ -993,7 +1059,10 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                 }
 
                                 return ts.factory.createCallExpression(
-                                    ts.factory.createIdentifier( 'structuredClone' ),
+                                    ts.factory.createPropertyAccessExpression(
+                                        ts.factory.createIdentifier( 'globalThis' ),
+                                        ts.factory.createIdentifier( 'structuredClone' )
+                                    ),
                                     undefined,
                                     [ts.factory.createIdentifier( `__schema_${schemaKey}` )]
                                 );
@@ -1001,7 +1070,58 @@ export default function transformer( program: ts.Program, config?: TransformerCo
 
                             if( fnName === 'standardSchema' || fnName === 'validator' )
                             {
-                                const unionResolution = parseUnionResolution( node.arguments[0], fnName, checker );
+                                const { unionResolution, needsRuntimeGuard } = parseUnionResolution( node.arguments[0], fnName, checker );
+                                const optionsArg = visitArgOrUndefined( node.arguments, 0, visitor );
+
+                                if( needsRuntimeGuard )
+                                {
+                                    if( !validatorCache.has( hash ))
+                                    {
+                                        buildValidator( type, checker, validatorCache, hash, customFns, 'specificity' );
+                                    }
+
+                                    const declKey = `${hash}_decl`;
+
+                                    if( !validatorCache.has( declKey ))
+                                    {
+                                        buildValidator( type, checker, validatorCache, hash, customFns, 'declaration-order' );
+                                    }
+
+                                    const optsIdent = ts.factory.createIdentifier( '__tcOpts' );
+                                    const selectedVal = createDynamicUnionSelect(
+                                        ts.factory.createIdentifier( `__val_${hash}` ),
+                                        ts.factory.createIdentifier( `__val_${declKey}` ),
+                                        optsIdent
+                                    );
+                                    let bodyCall: ts.CallExpression;
+
+                                    if( fnName === 'validator' )
+                                    {
+                                        const guardRef = buildGuard( type, checker, guardCache, hash, customFns, unsupportedGuards );
+                                        const args = guardRef
+                                            ? [ selectedVal, optsIdent, guardRef ]
+                                            : [ selectedVal, optsIdent ];
+                                        bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, 'createValidator', args );
+                                    }
+                                    else
+                                    {
+                                        bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, 'createStandardSchema', [ selectedVal, optsIdent ]);
+                                    }
+
+                                    const iife = ts.factory.createParenthesizedExpression(
+                                        ts.factory.createArrowFunction(
+                                            undefined,
+                                            undefined,
+                                            [ts.factory.createParameterDeclaration( undefined, undefined, optsIdent )],
+                                            undefined,
+                                            ts.factory.createToken( ts.SyntaxKind.EqualsGreaterThanToken ),
+                                            bodyCall
+                                        )
+                                    );
+
+                                    return ts.factory.createCallExpression( iife, undefined, [optionsArg]);
+                                }
+
                                 const valKey = unionResolution === 'declaration-order' ? `${hash}_decl` : hash;
 
                                 if( !validatorCache.has( valKey ))
@@ -1010,7 +1130,6 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                 }
 
                                 const validatorRef = ts.factory.createIdentifier( `__val_${valKey}` );
-                                const optionsArg = visitArgOrUndefined( node.arguments, 0, visitor );
 
                                 if( fnName === 'validator' )
                                 {
@@ -1039,7 +1158,49 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     }
                                 }
 
-                                const unionResolution = parseUnionResolution( node.arguments[1], fnName, checker );
+                                const { unionResolution, needsRuntimeGuard } = parseUnionResolution( node.arguments[1], fnName, checker );
+                                const inputArg = visitArgOrUndefined( node.arguments, 0, visitor );
+                                const optionsArg = visitArgOrUndefined( node.arguments, 1, visitor );
+
+                                if( needsRuntimeGuard )
+                                {
+                                    if( !validatorCache.has( hash ))
+                                    {
+                                        buildValidator( type, checker, validatorCache, hash, customFns, 'specificity' );
+                                    }
+
+                                    const declKey = `${hash}_decl`;
+
+                                    if( !validatorCache.has( declKey ))
+                                    {
+                                        buildValidator( type, checker, validatorCache, hash, customFns, 'declaration-order' );
+                                    }
+
+                                    const valIdent = ts.factory.createIdentifier( '__tcVal' );
+                                    const optsIdent = ts.factory.createIdentifier( '__tcOpts' );
+                                    const selectedVal = createDynamicUnionSelect(
+                                        ts.factory.createIdentifier( `__val_${hash}` ),
+                                        ts.factory.createIdentifier( `__val_${declKey}` ),
+                                        optsIdent
+                                    );
+                                    const bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, fnName, [ selectedVal, valIdent, optsIdent ]);
+                                    const iife = ts.factory.createParenthesizedExpression(
+                                        ts.factory.createArrowFunction(
+                                            undefined,
+                                            undefined,
+                                            [
+                                                ts.factory.createParameterDeclaration( undefined, undefined, valIdent ),
+                                                ts.factory.createParameterDeclaration( undefined, undefined, optsIdent )
+                                            ],
+                                            undefined,
+                                            ts.factory.createToken( ts.SyntaxKind.EqualsGreaterThanToken ),
+                                            bodyCall
+                                        )
+                                    );
+
+                                    return ts.factory.createCallExpression( iife, undefined, [ inputArg, optionsArg ]);
+                                }
+
                                 const valKey = unionResolution === 'declaration-order' ? `${hash}_decl` : hash;
 
                                 if( !validatorCache.has( valKey ))
@@ -1047,8 +1208,6 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     buildValidator( type, checker, validatorCache, hash, customFns, unionResolution );
                                 }
 
-                                const inputArg = visitArgOrUndefined( node.arguments, 0, visitor );
-                                const optionsArg = visitArgOrUndefined( node.arguments, 1, visitor );
                                 const validatorRef = ts.factory.createIdentifier( `__val_${valKey}` );
 
                                 return runtimeCall( DOMAIN_SENTINELS.validators, fnName, [ validatorRef, inputArg, optionsArg ]);

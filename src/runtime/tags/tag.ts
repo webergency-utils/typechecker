@@ -1,6 +1,7 @@
 /**
  * Named metadata bag. `tag<'html'>` or `tag<'html' | 'basic'>` (and `tag<'html'> & tag<'basic'>`)
- * store the names on `__tags` so the transformer can peel them. No runtime behaviour yet.
+ * store tag names on `__tags` so the transformer passes them to `options.transform` via `ctx.tags`
+ * and emits them under `x-tags` in `jsonSchema<T>()`.
  */
 export type tag<Names extends string> =
     {
@@ -28,6 +29,7 @@ export type Tag
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export namespace tag
 {
+    /** Supplies a compile-time default value `V` when the property or value is `undefined`. */
     export type Default<V = any> = { readonly __default? : V };
 
     /** Marks a property as server-generated: emitted by `stringify<T>()`, rejected/stripped on incoming `parse<T>()`, and marked `{ readOnly: true }` in `jsonSchema<T>()`. */
@@ -42,6 +44,7 @@ export namespace tag
     /** Custom validation failure message template (supports `{path}` and `{value}` placeholders). */
     export type Message<Msg extends string> = { readonly __message? : Msg };
 
+    /** Attaches named metadata tag(s) (`ctx.tags` in transform hooks and `x-tags` in JSON Schema). */
     export type Tag<Names extends string> = tag<Names>;
 }
 

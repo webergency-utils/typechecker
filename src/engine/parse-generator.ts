@@ -8,6 +8,7 @@ import
     assertValidMapKeyType,
     bigIntLiteralText,
     BUFFER_LIKE,
+    buildStringMappingRegex,
     buildTemplateLiteralRegex,
     buildWirePropertyMap,
     classifyNullableUnion,
@@ -25,6 +26,7 @@ import
     MergedPropInfo,
     ParsedConstraint,
     peelTaggedIntersection,
+    regexNeedsUnicodeFlag,
     resolveWirePropertyName,
     safePropAccess,
     stripUndefinedFromUnion,
@@ -934,14 +936,32 @@ function buildValidationCore(
 
     if( flags & ts.TypeFlags.StringMapping )
     {
-        const mappingName = typeSymbolName( type );
+        const smType = type as ts.StringMappingType;
+        const mappingName = typeSymbolName( smType );
+        const inner = smType.type;
+        const innerFlags = inner && typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
+        const innerMapping = ( innerFlags & ts.TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
         const expected = `Type<${checker.typeToString( type )}>`;
         let cond = 'typeof v === "string"';
 
-        if( mappingName === 'Uppercase' ){ cond = 'typeof v === "string" && v === v.toUpperCase()' }
+        if( mappingName === 'Capitalize' && innerMapping === 'Lowercase' ){ cond = 'typeof v === "string" && ( v.length === 0 || ( v.charAt( 0 ) === v.charAt( 0 ).toUpperCase() && v.slice( 1 ) === v.slice( 1 ).toLowerCase() ) )' }
+        else if( mappingName === 'Uncapitalize' && innerMapping === 'Uppercase' ){ cond = 'typeof v === "string" && ( v.length === 0 || ( v.charAt( 0 ) === v.charAt( 0 ).toLowerCase() && v.slice( 1 ) === v.slice( 1 ).toUpperCase() ) )' }
+        else if( mappingName === 'Uppercase' ){ cond = 'typeof v === "string" && v === v.toUpperCase()' }
         else if( mappingName === 'Lowercase' ){ cond = 'typeof v === "string" && v === v.toLowerCase()' }
         else if( mappingName === 'Capitalize' ){ cond = 'typeof v === "string" && ( v.length === 0 || v.charAt( 0 ) === v.charAt( 0 ).toUpperCase() )' }
         else if( mappingName === 'Uncapitalize' ){ cond = 'typeof v === "string" && ( v.length === 0 || v.charAt( 0 ) === v.charAt( 0 ).toLowerCase() )' }
+
+        if( inner && !innerMapping && ( innerFlags & ts.TypeFlags.String ) === 0 )
+        {
+            const regexStr = buildStringMappingRegex( smType, true );
+            const reVar = `__re_${hoisted.length}`;
+            const reExpr = regexNeedsUnicodeFlag( regexStr )
+                ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
+                : `__tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} )`;
+            hoisted.push( `const ${reVar} = ${reExpr};` );
+
+            return `( function( v, path ){ if( !( ${cond} && ${reVar} && __tcRuntime.testRegex( ${reVar}, v ) ) ){ throw new __tcRuntime.ParseError( path, ${JSON.stringify( expected )} ); } return v; })( ${varName}, ${p} )`;
+        }
 
         return `( function( v, path ){ if( !( ${cond} ) ){ throw new __tcRuntime.ParseError( path, ${JSON.stringify( expected )} ); } return v; })( ${varName}, ${p} )`;
     }
@@ -1037,10 +1057,13 @@ function buildValidationCore(
 
     if( flags & ts.TypeFlags.TemplateLiteral )
     {
-        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType );
+        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true );
         const expected = checker.typeToString( type );
         const reVar = `__re_${hoisted.length}`;
-        hoisted.push( `const ${reVar} = __tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} );` );
+        const reExpr = regexNeedsUnicodeFlag( regexStr )
+            ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
+            : `__tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} )`;
+        hoisted.push( `const ${reVar} = ${reExpr};` );
 
         return `( function( v, path ){ if( !${reVar} ){ throw new __tcRuntime.ParseError( path, "UnsafePattern" ); } if( typeof v !== "string" || !__tcRuntime.testRegex( ${reVar}, v ) ){ throw new __tcRuntime.ParseError( path, ${JSON.stringify( expected )} ); } return v; })( ${varName}, ${p} )`;
     }
@@ -1220,39 +1243,64 @@ function buildValidationCore(
                 ? `( v && typeof v === "object" ? ( Object.hasOwn( v, ${JSON.stringify( discKebab )} ) ? v[${JSON.stringify( discKebab )}] : ( Object.hasOwn( v, ${JSON.stringify( discLower )} ) ? v[${JSON.stringify( discLower )}] : undefined ) ) : undefined )`
                 : `( v && typeof v === "object" && Object.hasOwn( v, ${JSON.stringify( wireDiscKey )} ) ? v[${JSON.stringify( wireDiscKey )}] : undefined )`;
             const stringTags = new Set( tagged.arms.filter( a => typeof a.tag === 'string' ).map( a => a.tag as string ));
-            const cases = tagged.arms.map( arm =>
+            const tagsByArmType = new Map<ts.Type, ( string | number | boolean )[]>();
+
+            for( const arm of tagged.arms )
             {
-                const caseLabels = [ `case ${JSON.stringify( arm.tag )}:` ];
+                let list = tagsByArmType.get( arm.type );
 
-                if( wantsQueryCoercion( from ))
+                if( !list )
                 {
-                    if( typeof arm.tag === 'number' )
-                    {
-                        const asStr = String( arm.tag );
+                    list = [];
+                    tagsByArmType.set( arm.type, list );
+                }
 
-                        if( !stringTags.has( asStr ))
-                        {
-                            caseLabels.push( `case ${JSON.stringify( asStr )}:` );
-                        }
-                    }
-                    else if( typeof arm.tag === 'boolean' )
-                    {
-                        const candidates = arm.tag ? [ 'true', '1' ] : [ 'false', '0' ];
+                list.push( arm.tag );
+            }
 
-                        for( const c of candidates )
+            const cases = [ ...tagsByArmType.entries() ].map(([ armType, tags ]) =>
+            {
+                const caseLabels: string[] = [];
+
+                for( const tag of tags )
+                {
+                    caseLabels.push( `case ${JSON.stringify( tag )}:` );
+
+                    if( wantsQueryCoercion( from ))
+                    {
+                        if( typeof tag === 'number' )
                         {
-                            if( !stringTags.has( c ))
+                            const asStr = String( tag );
+
+                            if( !stringTags.has( asStr ))
                             {
-                                caseLabels.push( `case ${JSON.stringify( c )}:` );
+                                caseLabels.push( `case ${JSON.stringify( asStr )}:` );
+                            }
+                        }
+                        else if( typeof tag === 'boolean' )
+                        {
+                            const candidates = tag ? [ 'true', '1' ] : [ 'false', '0' ];
+
+                            for( const c of candidates )
+                            {
+                                if( !stringTags.has( c ))
+                                {
+                                    caseLabels.push( `case ${JSON.stringify( c )}:` );
+                                }
                             }
                         }
                     }
                 }
 
-                return `${caseLabels.join( ' ' )} return ${buildValidation( arm.type, checker, mode, from, 'v', 'p', rootExpr, scope, visited, hoisted, recDefs, unionResolution, propertyCasing, parentRef )};`;
+                return `${caseLabels.join( ' ' )} return ${buildValidation( armType, checker, mode, from, 'v', 'p', rootExpr, scope, visited, hoisted, recDefs, unionResolution, propertyCasing, parentRef )};`;
             }).join( ' ' );
+            const nullGuards = [
+                tagged.hasNull ? 'if( v === null ){ return null; }' : '',
+                tagged.hasUndefined ? 'if( v === undefined ){ return undefined; }' : ''
+            ].filter( Boolean ).join( ' ' );
+            const nullPrefix = nullGuards ? `${nullGuards} ` : '';
 
-            return `( function( v, p ){ switch( ${discExpr} ){ ${cases} default: throw new __tcRuntime.ParseError( p, ${JSON.stringify( label )} ); } })( ${varName}, ${p} )`;
+            return `( function( v, p ){ ${nullPrefix}switch( ${discExpr} ){ ${cases} default: throw new __tcRuntime.ParseError( p, ${JSON.stringify( label )} ); } })( ${varName}, ${p} )`;
         }
 
         const sortedArms = unionResolution === 'declaration-order'

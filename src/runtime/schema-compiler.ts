@@ -115,50 +115,129 @@ function decodeJsonPointerToken( token: string ): string
     return token.replace( /~1/g, '/' ).replace( /~0/g, '~' );
 }
 
+function safeDecodeURIComponent( raw: string, ref: string ): string
+{
+    try
+    {
+        return decodeURIComponent( raw );
+    }
+    catch
+    {
+        throw new Error( `Schema reference not found: ${ref}` );
+    }
+}
+
+function isJsonContentMediaType( mediaType: string | undefined ): boolean
+{
+    if( mediaType === undefined ){ return false }
+
+    const semi = mediaType.indexOf( ';' );
+    const essence = ( semi === -1 ? mediaType : mediaType.slice( 0, semi )).trim().toLowerCase();
+
+    return essence === 'application/json' || essence.endsWith( '+json' );
+}
+
+interface OpenApiDiscriminator
+{
+    propertyName : string
+    mapping?     : Record<string, string>
+}
+
+const MAX_SCHEMA_DEPTH = 128;
+
 const SCHEMA_META_KEYS = new Set([
     '$schema', '$id', '$defs', 'definitions', 'components',
-    '$anchor', '$dynamicAnchor', '$recursiveAnchor', 'readOnly', 'writeOnly', 'x-secret'
+    '$anchor', '$dynamicAnchor', '$recursiveAnchor', 'readOnly', 'writeOnly', 'x-secret',
+    'discriminator'
 ]);
 
 const SCHEMA_COMBINATOR_KEYS = new Set([
     '$ref', '$dynamicRef', '$recursiveRef', 'allOf', 'anyOf', 'oneOf'
 ]);
 
-/** Resolve a local JSON Pointer / anchor `$ref` against the compiled root schema. */
+export interface CompileSchemaOptions
+{
+    schemas?         : Record<string, JsonSchema | boolean>
+    useDefaults?     : boolean
+    formatAssertion? : boolean
+}
+
+interface SchemaResource
+{
+    root     : JsonSchema | boolean
+    baseUri? : string
+    anchors  : Map<string, JsonSchema | boolean>
+}
+
+function cloneDefaultValue( value: unknown ): unknown
+{
+    if( value === null || typeof value !== 'object' ){ return value }
+
+    return structuredClone( value );
+}
+
+function resolveUri( ref: string, baseUri?: string ): string
+{
+    try
+    {
+        return baseUri ? new URL( ref, baseUri ).href : new URL( ref ).href;
+    }
+    catch
+    {
+        return ref;
+    }
+}
+
+/** Resolve a local, anchor, or registered external `$ref` against the active resource and URI registry. */
 function resolveSchemaRef(
-    root: JsonSchema | boolean,
     ref: string,
-    anchors?: Map<string, JsonSchema | boolean>
+    currentResource: SchemaResource,
+    uriRegistry: Map<string, SchemaResource>
 ): JsonSchema | boolean
 {
-    if( ref === '#' || ref === '#/' )
+    const hashIdx = ref.indexOf( '#' );
+    const docPart = hashIdx === -1 ? ref : ref.slice( 0, hashIdx );
+    const fragment = hashIdx === -1 ? '' : ref.slice( hashIdx );
+    let targetResource = currentResource;
+
+    if( docPart.length > 0 )
     {
-        return root;
+        const resolvedUri = resolveUri( docPart, currentResource.baseUri );
+        const found = uriRegistry.get( resolvedUri ) ?? uriRegistry.get( docPart );
+
+        if( !found )
+        {
+            if( /^https?:\/\//i.test( ref ))
+            {
+                throw new Error( `Unsupported JSON Schema reference: ${ref}` );
+            }
+
+            throw new Error( `Schema reference not found: ${ref}` );
+        }
+
+        targetResource = found;
     }
 
-    if( /^https?:\/\//i.test( ref ))
+    if( fragment === '' || fragment === '#' || fragment === '#/' )
     {
-        throw new Error( `Unsupported JSON Schema reference: ${ref}` );
+        return targetResource.root;
     }
 
     // Plain fragment anchor: `#name` (not a JSON Pointer `#/…`).
-    if( ref.startsWith( '#' ) && !ref.startsWith( '#/' ))
+    if( !fragment.startsWith( '#/' ))
     {
-        const name = decodeURIComponent( ref.slice( 1 ));
-        const found = anchors?.get( name );
+        const name = safeDecodeURIComponent( fragment.slice( 1 ), ref );
+        const found = targetResource.anchors.get( name );
 
         if( found !== undefined ){ return found }
 
         throw new Error( `Schema reference not found: ${ref}` );
     }
 
-    if( !ref.startsWith( '#/' ))
-    {
-        throw new Error( `Schema reference not found: ${ref}` );
-    }
-
-    const tokens = ref.slice( 2 ).split( '/' ).map( decodeJsonPointerToken );
-    let current: any = root;
+    const tokens = fragment.slice( 2 ).split( '/' ).map( token =>
+        decodeJsonPointerToken( safeDecodeURIComponent( token, ref ))
+    );
+    let current: any = targetResource.root;
 
     for( const token of tokens )
     {
@@ -198,10 +277,18 @@ function resolveSchemaRef(
 
 function collectSchemaAnchors(
     node: unknown,
-    anchors: Map<string, JsonSchema | boolean>
+    resource: SchemaResource,
+    uriRegistry: Map<string, SchemaResource>,
+    ownerResources: WeakMap<object, SchemaResource>,
+    seen: Set<object> = new Set(),
+    depth = 0
 ): boolean
 {
     if( node === true || node === false || node === null || typeof node !== 'object' ){ return false }
+
+    if( depth > MAX_SCHEMA_DEPTH || seen.has( node )){ return false }
+
+    seen.add( node );
 
     if( Array.isArray( node ))
     {
@@ -209,26 +296,59 @@ function collectSchemaAnchors(
 
         for( const item of node )
         {
-            found = collectSchemaAnchors( item, anchors ) || found;
+            found = collectSchemaAnchors( item, resource, uriRegistry, ownerResources, seen, depth + 1 ) || found;
         }
 
         return found;
     }
 
     const schema = node as JsonSchemaObject;
+    let activeResource = resource;
+
+    if( typeof schema.$id === 'string' && schema.$id.length > 0 )
+    {
+        const hashIdx = schema.$id.indexOf( '#' );
+        const rawId = hashIdx === -1 ? schema.$id : schema.$id.slice( 0, hashIdx );
+
+        if( rawId.length > 0 )
+        {
+            const resolved = resolveUri( rawId, resource.baseUri );
+
+            if( schema === resource.root )
+            {
+                resource.baseUri = resolved;
+                uriRegistry.set( resolved, resource );
+            }
+            else
+            {
+                activeResource = { root : schema, baseUri : resolved, anchors : new Map() };
+                uriRegistry.set( resolved, activeResource );
+            }
+        }
+
+        if( hashIdx !== -1 )
+        {
+            const fragAnchor = schema.$id.slice( hashIdx + 1 );
+
+            if( fragAnchor.length > 0 ){ activeResource.anchors.set( fragAnchor, schema ) }
+        }
+    }
+
+    ownerResources.set( schema, activeResource );
+
     let found = ( 'unevaluatedProperties' in schema ) || ( 'unevaluatedItems' in schema );
 
-    if( typeof schema.$anchor === 'string' ){ anchors.set( schema.$anchor, schema ) }
+    if( typeof schema.$anchor === 'string' ){ activeResource.anchors.set( schema.$anchor, schema ) }
 
-    if( typeof schema.$dynamicAnchor === 'string' ){ anchors.set( schema.$dynamicAnchor, schema ) }
+    if( typeof schema.$dynamicAnchor === 'string' ){ activeResource.anchors.set( schema.$dynamicAnchor, schema ) }
 
-    if( typeof schema.$recursiveAnchor === 'string' ){ anchors.set( schema.$recursiveAnchor, schema ) }
+    if( typeof schema.$recursiveAnchor === 'string' ){ activeResource.anchors.set( schema.$recursiveAnchor, schema ) }
 
-    if( schema.$recursiveAnchor === true ){ anchors.set( '', schema ) }
+    if( schema.$recursiveAnchor === true ){ activeResource.anchors.set( '', schema ) }
 
     for( const value of Object.values( schema ))
     {
-        found = collectSchemaAnchors( value, anchors ) || found;
+        found = collectSchemaAnchors( value, activeResource, uriRegistry, ownerResources, seen, depth + 1 ) || found;
     }
 
     return found;
@@ -272,14 +392,20 @@ const allofOpenedRoots = new WeakSet<object>();
 
 const compiledSchemas = new WeakMap<object, CompiledSchema<any>>();
 
-export function getOrCompileSchema<T = unknown>( schema: JsonSchema | boolean ): CompiledSchema<T>
+export function getOrCompileSchema<T = unknown>(
+    schema: JsonSchema | boolean,
+    options?: CompileSchemaOptions
+): CompiledSchema<T>
 {
-    if( typeof schema === 'boolean' ){ return compileSchema<T>( schema ) }
+    if( typeof schema === 'boolean' ){ return compileSchema<T>( schema, options ) }
 
     if( typeof schema !== 'object' || schema === null || Array.isArray( schema ))
     {
         throw new Error( 'Invalid JSON Schema: must be a non-null object or boolean' );
     }
+
+    if( options !== undefined ){ return compileSchema<T>( schema, options ) }
+
     let compiled = compiledSchemas.get( schema );
 
     if( !compiled )
@@ -291,14 +417,35 @@ export function getOrCompileSchema<T = unknown>( schema: JsonSchema | boolean ):
     return compiled as CompiledSchema<T>;
 }
 
-export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): CompiledSchema<T>
+export function compileSchema<T = unknown>(
+    schema: JsonSchema | boolean,
+    options?: CompileSchemaOptions
+): CompiledSchema<T>
 {
-    const rootSchema = schema;
-    const compiledDefs = new Map<string, SchemaValidator>();
+    const useDefaults = options?.useDefaults === true;
+    const formatAssertion = options?.formatAssertion !== false;
+    const compiledDefs = new Map<JsonSchema | boolean, SchemaValidator>();
     const dynamicTargetCache = new Map<JsonSchema | boolean, SchemaValidator>();
     const activeDynamicPaths = new Map<JsonSchema | boolean, Set<string>>();
-    const anchors = new Map<string, JsonSchema | boolean>();
-    const hasUnevaluated = collectSchemaAnchors( rootSchema, anchors );
+    const activeRefValues = new Map<JsonSchema | boolean, Set<object>>();
+    let refDepth = 0;
+    const uriRegistry = new Map<string, SchemaResource>();
+    const ownerResources = new WeakMap<object, SchemaResource>();
+    const rootResource: SchemaResource = { root : schema, anchors : new Map() };
+    let hasUnevaluated = collectSchemaAnchors( schema, rootResource, uriRegistry, ownerResources );
+
+    if( options?.schemas )
+    {
+        for( const [ uri, extSchema ] of Object.entries( options.schemas ))
+        {
+            const normalized = resolveUri( uri );
+            const extResource: SchemaResource = { root : extSchema, baseUri : normalized, anchors : new Map() };
+            uriRegistry.set( normalized, extResource );
+            hasUnevaluated = collectSchemaAnchors( extSchema, extResource, uriRegistry, ownerResources ) || hasUnevaluated;
+        }
+    }
+
+    let activeResource: SchemaResource = rootResource;
 
     function openAllOfMemberRoot( member: JsonSchema | boolean ): JsonSchema | boolean
     {
@@ -317,10 +464,13 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
             !current.$recursiveRef
         )
         {
-            if( visitedRefs.has( current.$ref )){ return member }
+            const res = ownerResources.get( current ) ?? activeResource;
+            const refKey = `${res.baseUri ?? ''}\0${current.$ref}`;
 
-            visitedRefs.add( current.$ref );
-            current = resolveSchemaRef( rootSchema, current.$ref, anchors );
+            if( visitedRefs.has( refKey )){ return member }
+
+            visitedRefs.add( refKey );
+            current = resolveSchemaRef( current.$ref, res, uriRegistry );
         }
 
         if(
@@ -335,6 +485,9 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
 
         const opened = { ...current, additionalProperties : true as const };
         allofOpenedRoots.add( opened );
+        const owner = ownerResources.get( current );
+
+        if( owner ){ ownerResources.set( opened, owner ) }
 
         return opened;
     }
@@ -546,17 +699,34 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
                     dynamicAnchors : ctx.dynamicAnchors,
                     secretDepth    : ctx.secretDepth
                 };
-                ifCheck( v, path, probe );
+                ifCheck( out, path, probe );
+
+                const branch = probe.success ? thenCheck : elseCheck;
 
                 if( probe.success )
                 {
                     commitProbeAnnotations( ctx, probe.annotations );
-
-                    if( thenCheck ){ out = runInPlace( thenCheck, v, path, ctx ) }
                 }
-                else if( elseCheck )
+
+                if( branch )
                 {
-                    out = runInPlace( elseCheck, v, path, ctx );
+                    const next = runInPlace( branch, out, path, ctx );
+
+                    if( isPlainObject( out ) && isPlainObject( next ))
+                    {
+                        if( !shouldMutate( ctx ) && out === v )
+                        {
+                            const clone: Record<string, any> = {};
+                            assignOwnProperties( clone, out );
+                            out = clone;
+                        }
+
+                        assignOwnProperties( out, next );
+                    }
+                    else
+                    {
+                        out = next;
+                    }
                 }
 
                 return out;
@@ -577,57 +747,75 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
 
             wrapped = ( v, path, ctx ) =>
             {
-                const out = prev( v, path, ctx );
+                let result = prev( v, path, ctx );
 
-                if( !ctx.success ){ return out }
+                if( !ctx.success ){ return result }
 
-                if( 'unevaluatedProperties' in subSchema && isPlainObject( out ))
+                if( 'unevaluatedProperties' in subSchema && isPlainObject( result ))
                 {
                     const evaluated = ensureAnnotations( ctx ).properties;
 
-                    for( const key of Object.keys( out ))
+                    for( const key of Object.keys( result ))
                     {
                         if( evaluated.has( key )){ continue }
 
                         if( unevaluatedProps === false )
                         {
-                            report( ctx, path, `UnevaluatedProperty<${key}>`, out[key]);
+                            report( ctx, path, `UnevaluatedProperty<${key}>`, result[key]);
                         }
                         else if( unevaluatedPropsCheck )
                         {
-                            setOwnProperty(
-                                out,
-                                key,
-                                runNested( unevaluatedPropsCheck, out[key], childPath( path, key ), ctx )
+                            const nextVal = runNested(
+                                unevaluatedPropsCheck,
+                                result[key],
+                                childPath( path, key ),
+                                ctx
                             );
+
+                            if( !shouldMutate( ctx ) && result === v )
+                            {
+                                const clone: Record<string, any> = {};
+                                assignOwnProperties( clone, result );
+                                result = clone;
+                            }
+
+                            setOwnProperty( result, key, nextVal );
                         }
                     }
                 }
 
-                if( 'unevaluatedItems' in subSchema && Array.isArray( out ))
+                if( 'unevaluatedItems' in subSchema && Array.isArray( result ))
                 {
                     const ann = ensureAnnotations( ctx );
 
-                    for( let i = 0; i < out.length; i++ )
+                    for( let i = 0; i < result.length; i++ )
                     {
                         if( ann.itemsAll || ann.items.has( i )){ continue }
 
                         if( unevaluatedItems === false )
                         {
-                            report( ctx, path, `UnevaluatedItem<${i}>`, out[i]);
+                            report( ctx, path, `UnevaluatedItem<${i}>`, result[i]);
                         }
                         else if( unevaluatedItemsCheck )
                         {
-                            setOwnProperty(
-                                out,
-                                i,
-                                runNested( unevaluatedItemsCheck, out[i], indexPath( path, i ), ctx )
+                            const nextVal = runNested(
+                                unevaluatedItemsCheck,
+                                result[i],
+                                indexPath( path, i ),
+                                ctx
                             );
+
+                            if( !shouldMutate( ctx ) && result === v )
+                            {
+                                result = result.slice();
+                            }
+
+                            setOwnProperty( result, i, nextVal );
                         }
                     }
                 }
 
-                return out;
+                return result;
             };
         }
 
@@ -641,14 +829,61 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
         return finalized;
     }
 
-    function buildRefValidator( refPath: string ): SchemaValidator
+    function runRefTarget(
+        target: JsonSchema | boolean,
+        check: SchemaValidator,
+        v: any,
+        path: string,
+        ctx: ValidationContext
+    ): any
     {
-        if( compiledDefs.has( refPath ))
+        if( refDepth >= MAX_SCHEMA_DEPTH )
         {
-            return compiledDefs.get( refPath )!;
+            report( ctx, path, `MaxDepth<${MAX_SCHEMA_DEPTH}>`, v );
+
+            return v;
         }
 
-        const targetSchema = resolveSchemaRef( rootSchema, refPath, anchors );
+        const isObj = v !== null && typeof v === 'object';
+        let activeSet: Set<object> | undefined;
+
+        if( isObj )
+        {
+            activeSet = activeRefValues.get( target );
+
+            if( activeSet?.has( v )){ return v }
+
+            if( !activeSet )
+            {
+                activeSet = new Set();
+                activeRefValues.set( target, activeSet );
+            }
+
+            activeSet.add( v );
+        }
+
+        refDepth++;
+
+        try
+        {
+            return runInPlace( check, v, path, ctx );
+        }
+        finally
+        {
+            refDepth--;
+
+            if( activeSet ){ activeSet.delete( v ) }
+        }
+    }
+
+    function buildRefValidator( refPath: string ): SchemaValidator
+    {
+        const targetSchema = resolveSchemaRef( refPath, activeResource, uriRegistry );
+
+        if( compiledDefs.has( targetSchema ))
+        {
+            return compiledDefs.get( targetSchema )!;
+        }
 
         let resolved: SchemaValidator | null = null;
         const proxy: SchemaValidator = ( v, path, ctx ) =>
@@ -658,23 +893,24 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
                 resolved = build( targetSchema );
             }
 
-            return runInPlace( resolved, v, path, ctx );
+            return runRefTarget( targetSchema, resolved, v, path, ctx );
         };
 
-        compiledDefs.set( refPath, proxy );
+        compiledDefs.set( targetSchema, proxy );
 
         return proxy;
     }
 
     function buildDynamicRefValidator( refPath: string ): SchemaValidator
     {
-        const name = decodeURIComponent( refPath.replace( /^#\/?/, '' ));
+        const resource = activeResource;
+        const name = safeDecodeURIComponent( refPath.replace( /^#\/?/, '' ), refPath );
 
         return ( v, path, ctx ) =>
         {
             const target = resolveDynamicAnchor( ctx, name ) ??
-                anchors.get( name ) ??
-                ( name === '' ? rootSchema : undefined );
+                resource.anchors.get( name ) ??
+                ( name === '' ? resource.root : undefined );
 
             if( target === undefined )
             {
@@ -694,8 +930,106 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
                 dynamicTargetCache.set( target, compiledTarget );
             }
 
-            return runInPlace( compiledTarget, v, path, ctx );
+            return runRefTarget( target, compiledTarget, v, path, ctx );
         };
+    }
+
+    function compileDiscriminator(
+        subSchema: JsonSchemaObject,
+        arms: ( JsonSchema | boolean )[],
+        checks: SchemaValidator[]
+    ): { propertyName : string, map : Map<string, SchemaValidator> } | undefined
+    {
+        const disc = ( subSchema as JsonSchemaObject & { discriminator? : OpenApiDiscriminator }).discriminator;
+
+        if( !disc?.propertyName ){ return undefined }
+
+        const implicit = new Map<string, SchemaValidator>();
+
+        for( let i = 0; i < arms.length; i++ )
+        {
+            const arm = arms[i];
+
+            if( typeof arm === 'object' && arm !== null && typeof arm.$ref === 'string' && arm.$ref.startsWith( '#/' ))
+            {
+                const lastSlash = arm.$ref.lastIndexOf( '/' );
+                const name = decodeJsonPointerToken(
+                    safeDecodeURIComponent( arm.$ref.slice( lastSlash + 1 ), arm.$ref )
+                );
+                implicit.set( name, checks[i]);
+            }
+        }
+
+        const map = new Map<string, SchemaValidator>( implicit );
+
+        if( disc.mapping )
+        {
+            for( const [ key, refOrName ] of Object.entries( disc.mapping ))
+            {
+                if( refOrName.startsWith( '#' ))
+                {
+                    map.set( key, buildRefValidator( refOrName ));
+                }
+                else if( implicit.has( refOrName ))
+                {
+                    map.set( key, implicit.get( refOrName )! );
+                }
+                else
+                {
+                    throw new Error( `Schema reference not found: ${refOrName}` );
+                }
+            }
+        }
+
+        return map.size > 0 ? { propertyName : disc.propertyName, map } : undefined;
+    }
+
+    function runDiscriminated(
+        disc: { propertyName : string, map : Map<string, SchemaValidator> },
+        v: any,
+        path: string,
+        ctx: ValidationContext
+    ): { handled : boolean, value : any }
+    {
+        if( !isPlainObject( v )){ return { handled : false, value : v } }
+
+        const tag = v[disc.propertyName];
+        const target = typeof tag === 'string' ? disc.map.get( tag ) : undefined;
+
+        if( !target )
+        {
+            report( ctx, childPath( path, disc.propertyName ), `Discriminator<${disc.propertyName}>`, tag );
+
+            return { handled : true, value : v };
+        }
+
+        const subCtx: ValidationContext =
+        {
+            success        : true,
+            errors         : [],
+            mode           : ctx.mode,
+            from           : ctx.from,
+            mutate         : false,
+            root           : ctx.root,
+            annotations    : newProbeAnnotations( ctx ),
+            dynamicAnchors : ctx.dynamicAnchors,
+            secretDepth    : ctx.secretDepth
+        };
+        const val = target( v, path, subCtx );
+
+        if( subCtx.success )
+        {
+            commitProbeAnnotations( ctx, subCtx.annotations );
+
+            if( shouldMutate( ctx ) && commitContainer( v, val )){ return { handled : true, value : v } }
+
+            return { handled : true, value : val };
+        }
+
+        ctx.success = false;
+        ctx.errors.push( ...subCtx.errors );
+
+        return { handled : true, value : v };
     }
 
     function peelCombinators( subSchema: JsonSchemaObject ): SchemaValidator
@@ -729,16 +1063,20 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
             delete rest.allOf;
         }
 
+        const disc = ( rest as JsonSchemaObject & { discriminator? : OpenApiDiscriminator }).discriminator;
+
         if( rest.anyOf )
         {
-            members.push({ anyOf : rest.anyOf });
+            members.push( disc ? { anyOf : rest.anyOf, discriminator : disc } as JsonSchemaObject : { anyOf : rest.anyOf });
             delete rest.anyOf;
+            delete ( rest as any ).discriminator;
         }
 
         if( rest.oneOf )
         {
-            members.push({ oneOf : rest.oneOf });
+            members.push( disc ? { oneOf : rest.oneOf, discriminator : disc } as JsonSchemaObject : { oneOf : rest.oneOf });
             delete rest.oneOf;
+            delete ( rest as any ).discriminator;
         }
 
         const composed: JsonSchemaObject = { allOf : [] };
@@ -789,11 +1127,23 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
             throw new Error( 'Invalid JSON Schema: subschemas must be objects or booleans' );
         }
 
-        const core = buildObjectSchema( subSchema, opts );
+        const prevResource = activeResource;
+        const ownResource = ownerResources.get( subSchema );
 
-        return subSchema['x-secret'] === true
-            ? ( v, path, ctx ) => validators.secret( v, path, ctx, core )
-            : core;
+        if( ownResource ){ activeResource = ownResource }
+
+        try
+        {
+            const core = buildObjectSchema( subSchema, opts );
+
+            return subSchema['x-secret'] === true
+                ? ( v, path, ctx ) => validators.secret( v, path, ctx, core )
+                : core;
+        }
+        finally
+        {
+            activeResource = prevResource;
+        }
     }
 
     function buildObjectSchema( subSchema: JsonSchemaObject, opts?: { skipPeel? : boolean }): SchemaValidator
@@ -1092,9 +1442,17 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
         if( subSchema.oneOf )
         {
             const checks = subSchema.oneOf.map(( s ) => build( s ));
+            const discriminator = compileDiscriminator( subSchema, subSchema.oneOf, checks );
 
             return maybeWrapDynamicAnchor( finalize(( v, path, ctx ) =>
             {
+                if( discriminator )
+                {
+                    const res = runDiscriminated( discriminator, v, path, ctx );
+
+                    if( res.handled ){ return res.value }
+                }
+
                 const matches: any[] = [];
                 const matchAnnotations: ( SchemaAnnotationFrame | undefined )[] = [];
                 const armErrors: IValidationError[] = [];
@@ -1175,11 +1533,12 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
             const maxLength = subSchema.maxLength;
             const pattern = subSchema.pattern ? createSafeRegex( subSchema.pattern ) : undefined;
             const patternStr = subSchema.pattern;
-            const format = subSchema.format;
+            const format = formatAssertion ? subSchema.format : undefined;
             const minDate = subSchema['x-min-date'];
             const maxDate = subSchema['x-max-date'];
             const contentEncoding = subSchema.contentEncoding;
             const contentMediaType = subSchema.contentMediaType;
+            const jsonMediaType = isJsonContentMediaType( contentMediaType );
             const contentSchemaCheck = subSchema.contentSchema !== undefined
                 ? build( subSchema.contentSchema )
                 : undefined;
@@ -1224,7 +1583,7 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
                         decoded = result;
                     }
 
-                    if( contentMediaType === 'application/json' )
+                    if( jsonMediaType )
                     {
                         let parsed: any;
 
@@ -1344,9 +1703,17 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
         if( subSchema.anyOf )
         {
             const checks = subSchema.anyOf.map(( s ) => build( s ));
+            const discriminator = compileDiscriminator( subSchema, subSchema.anyOf, checks );
 
             return maybeWrapDynamicAnchor( finalize(( v, path, ctx ) =>
             {
+                if( discriminator )
+                {
+                    const res = runDiscriminated( discriminator, v, path, ctx );
+
+                    if( res.handled ){ return res.value }
+                }
+
                 const successes: any[] = [];
                 const successAnnotations: ( SchemaAnnotationFrame | undefined )[] = [];
                 const unionErrors: IValidationError[] = [];
@@ -1471,12 +1838,6 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
                 ? build( restSchema )
                 : undefined;
             const rejectAllItems = !prefixChecks && restSchema === false;
-            // When there is no prefix, `restAllowsWithoutEvaluating` is unreachable (it only
-            // applies after `prefixItems`), so plain `items`-less arrays allow every element.
-            const allowAllItems = !prefixChecks && ( restSchema === true ||
-                ( restSchema === undefined &&
-                    !( 'unevaluatedItems' in subSchema ) &&
-                    !( 'contains' in subSchema )));
             const minItems = subSchema.minItems;
             const maxItems = subSchema.maxItems;
             const uniqueItems = subSchema.uniqueItems;
@@ -1557,7 +1918,7 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
 
                     markAllItems( ctx );
                 }
-                else if( allowAllItems )
+                else
                 {
                     for( let i = 0; i < v.length; i++ )
                     {
@@ -1565,17 +1926,6 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
                     }
 
                     if( restSchema === true ){ markAllItems( ctx ) }
-                    else
-                    {
-                        for( let i = 0; i < v.length; i++ ){ markItem( ctx, i ) }
-                    }
-                }
-                else
-                {
-                    for( let i = 0; i < v.length; i++ )
-                    {
-                        setOwnProperty( data, i, v[i]);
-                    }
                 }
 
                 if( minItems !== undefined ){ validators.minItems( data, path, ctx, minItems ) }
@@ -1629,6 +1979,19 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
         {
             const properties = subSchema.properties || {};
             const required = subSchema.required || [];
+            const defaultProps: [ string, unknown ][] = [];
+
+            if( useDefaults )
+            {
+                for( const [ key, s ] of Object.entries( properties ))
+                {
+                    if( typeof s === 'object' && s !== null && Object.hasOwn( s, 'default' ))
+                    {
+                        defaultProps.push([ key, s.default ]);
+                    }
+                }
+            }
+
             const propVals: [string, boolean, SchemaValidator, boolean?, boolean?][] = Object.entries( properties ).map(([ key, s ]) =>
             {
                 const isOptional = !required.includes( key );
@@ -1703,7 +2066,7 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
 
             return maybeWrapDynamicAnchor( finalize(( v, path, ctx ) =>
             {
-                const obj = validators.object(
+                let obj = validators.object(
                     v,
                     path,
                     ctx,
@@ -1713,10 +2076,30 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
 
                 if( obj === false ){ return v }
 
+                if( defaultProps.length > 0 )
+                {
+                    let cloned = false;
+
+                    for( const [ key, defaultVal ] of defaultProps )
+                    {
+                        if( Object.hasOwn( obj, key )){ continue }
+
+                        if( !shouldMutate( ctx ) && !cloned )
+                        {
+                            const copy: Record<string, any> = {};
+                            assignOwnProperties( copy, obj );
+                            obj = copy;
+                            cloned = true;
+                        }
+
+                        setOwnProperty( obj, key, cloneDefaultValue( defaultVal ));
+                    }
+                }
+
                 const shouldStripOpen = ctx.mode === 'strip' &&
                     additional === undefined &&
                     !hasUnevaluatedProps &&
-                    !ctx.annotations &&
+                    !trackAnnotations( ctx ) &&
                     ( propertyKeys.length > 0 || patternEntries.length > 0 );
                 const data = validators.objectShell( obj, ctx, closedShape || shouldStripOpen );
 
@@ -1732,7 +2115,7 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
 
                 if( canUseStrictKeys )
                 {
-                    if( ctx.annotations )
+                    if( trackAnnotations( ctx ))
                     {
                         for( const key of propertyKeys )
                         {
@@ -1898,7 +2281,7 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
         const hasStringKeywords = subSchema.minLength !== undefined ||
             subSchema.maxLength !== undefined ||
             subSchema.pattern !== undefined ||
-            subSchema.format !== undefined ||
+            ( formatAssertion && subSchema.format !== undefined ) ||
             subSchema.contentEncoding !== undefined ||
             subSchema.contentMediaType !== undefined ||
             subSchema.contentSchema !== undefined;
@@ -1909,11 +2292,11 @@ export function compileSchema<T = unknown>( schema: JsonSchema | boolean ): Comp
             subSchema.multipleOf !== undefined;
         const arrayKeywords = [
             'items', 'prefixItems', 'additionalItems', 'minItems', 'maxItems',
-            'uniqueItems', 'contains', 'minContains', 'maxContains', 'unevaluatedItems'
+            'uniqueItems', 'contains', 'minContains', 'maxContains'
         ] as const;
         const objectKeywords = [
             'properties', 'patternProperties', 'propertyNames', 'required',
-            'additionalProperties', 'unevaluatedProperties', 'dependencies',
+            'additionalProperties', 'dependencies',
             'dependentRequired', 'dependentSchemas', 'minProperties', 'maxProperties'
         ] as const;
         const hasArrayKeywords = arrayKeywords.some( k => k in subSchema && ( subSchema as any )[k] !== undefined );

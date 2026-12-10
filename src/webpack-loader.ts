@@ -1,8 +1,16 @@
-import type { BundlerTransformerController } from './unplugin.js';
+import {
+    composeSourceMaps,
+    getWebpackController,
+    type BundlerTransformerController,
+    type SourceMapV3
+} from './unplugin.js';
 
 export interface WebpackLoaderOptions
 {
-    controller? : BundlerTransformerController
+    /** Serializable registry key referencing the plugin's transformer controller. */
+    controllerKey? : string
+    /** Legacy direct controller instance (kept for backwards compatibility). */
+    controller?    : BundlerTransformerController
 }
 
 export default function typecheckerWebpackLoader(
@@ -15,7 +23,8 @@ export default function typecheckerWebpackLoader(
     const opts: WebpackLoaderOptions | undefined = typeof this?.getOptions === 'function'
         ? this.getOptions()
         : this?.query;
-    const controller = opts?.controller;
+    const controller = opts?.controller
+        ?? ( typeof opts?.controllerKey === 'string' ? getWebpackController( opts.controllerKey ) : undefined );
     const resourcePath: string = this?.resourcePath || '';
 
     if( !controller )
@@ -36,14 +45,24 @@ export default function typecheckerWebpackLoader(
 
         if( result && typeof this?.addDependency === 'function' && typeof controller.getWatchFiles === 'function' )
         {
-            for( const dep of controller.getWatchFiles())
+            for( const dep of controller.getWatchFiles( resourcePath ))
             {
                 this.addDependency( dep );
             }
         }
 
         const outCode = result ? result.code : source;
-        const outMap = result && result.map ? result.map : inputSourceMap;
+        let outMap = result && result.map ? result.map : inputSourceMap;
+
+        if(
+            result?.map &&
+            inputSourceMap &&
+            typeof inputSourceMap === 'object' &&
+            typeof inputSourceMap.mappings === 'string'
+        )
+        {
+            outMap = composeSourceMaps( result.map as SourceMapV3, inputSourceMap as SourceMapV3 );
+        }
 
         if( callback )
         {

@@ -4,24 +4,33 @@ import ts from 'typescript';
 import {
     formatConstraintMessage,
     hasUniqueItems,
+    isFormatValid,
     isMultipleOfNumber,
     splitStringValue
 } from '../runtime/validators.js';
 import { isSafeRegexSource } from '../runtime/regex.js';
 import { TagName } from './tagKeys.js';
 import {
+    BUFFER_LIKE,
     collectConstraintsFromProps,
     extractPropertyJsDocInfo,
     extractTypeJsDocInfo,
+    getPropertyType,
     getTypeProps,
+    isBrandOnlyType,
+    isConstraintOnlyType,
+    isIgnoredPropertySymbol,
     mergeConstraintsWithJsDoc,
     peelTaggedIntersection,
+    resolveAmbientBuiltinName,
+    typeSymbolName,
     wrapTypeNodeWithJsDoc,
     type ParsedConstraint
 } from './type-helpers.js';
 
 export const LITERAL_CONSTRAINT_DIAGNOSTIC_CODE = 90001;
 export const CONTRADICTORY_CONSTRAINT_DIAGNOSTIC_CODE = 90002;
+export const MACRO_MISUSE_DIAGNOSTIC_CODE = 90003;
 
 export interface IStaticConstraint
 {
@@ -32,7 +41,7 @@ export interface IStaticConstraint
 
 /** The subset of tags whose satisfaction can be decided from a literal at compile time. */
 const STATICALLY_CHECKED: ReadonlySet<string> = new Set<TagName>([
-    'minLength', 'maxLength',
+    'minLength', 'maxLength', 'format', 'pattern',
     'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
     'integer', 'safeInteger', 'positive', 'nonNegative', 'negative', 'finite',
     'minDate', 'maxDate',
@@ -48,6 +57,10 @@ const STATIC_MACRO_FUNCTIONS: ReadonlySet<string> = new Set([
     'is', 'assert', 'assertGuard', 'validate', 'stringify', 'safeSerialize', 'parse', 'safeParse'
 ]);
 
+const INFER_VALUE_ARG_MACROS: ReadonlySet<string> = new Set([
+    'clone', 'prune', 'stringify', 'safeSerialize'
+]);
+
 const ALL_MACRO_FUNCTIONS: ReadonlySet<string> = new Set([
     'is', 'assert', 'assertGuard', 'validate', 'validator', 'standardSchema', 'jsonSchema',
     'stringify', 'serializer', 'safeSerialize',
@@ -55,6 +68,25 @@ const ALL_MACRO_FUNCTIONS: ReadonlySet<string> = new Set([
     'clone', 'cloner', 'prune', 'pruner',
     'random', 'randomGenerator'
 ]);
+
+const UNRESOLVED_TYPE_FLAGS =
+    ts.TypeFlags.TypeParameter |
+    ts.TypeFlags.Conditional |
+    ts.TypeFlags.IndexedAccess |
+    ts.TypeFlags.Index |
+    ts.TypeFlags.Substitution;
+
+const extraImportSpecifiersByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
+
+/** Register additional module specifiers (e.g. re-export wrappers) for a source file. */
+export function registerExtraImportSpecifiers( sourceFile: ts.SourceFile, specifiers: readonly string[]): void
+{
+    const cleaned = specifiers.filter( s => typeof s === 'string' && s.length > 0 );
+
+    if( cleaned.length === 0 ){ return }
+
+    extraImportSpecifiersByFile.set( sourceFile, new Set( cleaned ));
+}
 
 const RELATIVE_TYPECHECKER_INDEX_RE = /^(?:\.\.?\/)+(?:(?:src|dist)\/)?index(?:\.(?:js|cjs|mjs|ts|mts|cts))?$/;
 
@@ -239,6 +271,66 @@ export function unwrapExpression( expr: ts.Expression ): ts.Expression
     return expr;
 }
 
+function isTypecheckerOriginFile( fileName: string ): boolean
+{
+    const norm = fileName.replace( /\\/g, '/' );
+
+    if( norm.includes( '@webergency-utils/typechecker/' )){ return true }
+
+    const dir = path.dirname( path.resolve( fileName ));
+
+    return fs.existsSync( path.join( dir, 'runtime', 'validators.ts' )) ||
+        fs.existsSync( path.join( dir, 'runtime', 'validators.js' )) ||
+        fs.existsSync( path.join( dir, 'runtime', 'validators.d.ts' )) ||
+        fs.existsSync( path.join( dir, 'runtime', 'validators.d.cts' ));
+}
+
+function isReexportedTypecheckerModule(
+    importDecl : ts.ImportDeclaration,
+    checker    : ts.TypeChecker
+): boolean
+{
+    try
+    {
+        const modSym = checker.getSymbolAtLocation( importDecl.moduleSpecifier );
+
+        if( !modSym ){ return false }
+
+        const exports = checker.getExportsOfModule( modSym );
+
+        for( const exp of exports )
+        {
+            if( !ALL_MACRO_FUNCTIONS.has( exp.name )){ continue }
+
+            let target = exp;
+
+            if(( target.flags & ts.SymbolFlags.Alias ) !== 0 )
+            {
+                try
+                {
+                    target = checker.getAliasedSymbol( target );
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+
+            const decl = target.valueDeclaration || target.declarations?.[0];
+            const declFile = decl?.getSourceFile()?.fileName;
+
+            if( declFile && isTypecheckerOriginFile( declFile ))
+            {
+                return true;
+            }
+        }
+    }
+    catch
+    { /* unresolved module specifier */ }
+
+    return false;
+}
+
 export function isTypecheckerImport(
     moduleName  : string,
     sourceFile? : ts.SourceFile,
@@ -251,7 +343,26 @@ export function isTypecheckerImport(
         return true;
     }
 
-    if( !RELATIVE_TYPECHECKER_INDEX_RE.test( moduleName )){ return false }
+    if( sourceFile )
+    {
+        const extra = extraImportSpecifiersByFile.get( sourceFile );
+
+        if( extra )
+        {
+            for( const spec of extra )
+            {
+                if( moduleName === spec || moduleName.startsWith( `${spec}/` ))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
+    if( !RELATIVE_TYPECHECKER_INDEX_RE.test( moduleName ))
+    {
+        return Boolean( importDecl && checker && isReexportedTypecheckerModule( importDecl, checker ));
+    }
 
     if( importDecl && checker )
     {
@@ -355,6 +466,16 @@ export function tryGetConstantValue( expr: ts.Expression ): ConstantValue | unde
             if( typeof inner.value === 'bigint' ){ return { kind : 'number', value : -inner.value } }
 
             return { kind : 'number', value : -inner.value };
+        }
+    }
+
+    if( ts.isPrefixUnaryExpression( expr ) && expr.operator === ts.SyntaxKind.PlusToken )
+    {
+        const inner = tryGetConstantValue( expr.operand );
+
+        if( inner?.kind === 'number' && typeof inner.value === 'number' )
+        {
+            return { kind : 'number', value : +inner.value };
         }
     }
 
@@ -647,6 +768,42 @@ export function evaluateStaticConstraints(
                 ));
             }
         }
+        else if( c.type === 'format' && constant.kind === 'string' && typeof c.value === 'string' )
+        {
+            if( !isFormatValid( constant.value, c.value ))
+            {
+                errors.push( resolveStaticMsg(
+                    c.message, fallbackMessage,
+                    `Value ${dispVal} does not satisfy Format<'${c.value}'>`,
+                    pathStr, constant, isSecret
+                ));
+            }
+        }
+        else if( c.type === 'pattern' && constant.kind === 'string' && typeof c.value === 'string' )
+        {
+            if( isSafeRegexSource( c.value ))
+            {
+                let re: RegExp | undefined;
+
+                try
+                {
+                    re = new RegExp( c.value );
+                }
+                catch
+                {
+                    // Invalid regex syntax is reported as a 90002 definition diagnostic.
+                }
+
+                if( re && !re.test( constant.value ))
+                {
+                    errors.push( resolveStaticMsg(
+                        c.message, fallbackMessage,
+                        `Value ${dispVal} does not satisfy Pattern<'${c.value}'>`,
+                        pathStr, constant, isSecret
+                    ));
+                }
+            }
+        }
         else if( c.type === 'minItems' && constant.kind === 'array' )
         {
             if( constant.value.length < c.value )
@@ -745,10 +902,22 @@ export function evaluateConstraintContradictions( parsedConstraints: ParsedConst
 
     for( const c of parsedConstraints )
     {
-        if( c.type === 'minimum' && ( typeof c.value === 'number' || typeof c.value === 'bigint' )){ min = c.value }
-        else if( c.type === 'maximum' && ( typeof c.value === 'number' || typeof c.value === 'bigint' )){ max = c.value }
-        else if( c.type === 'exclusiveMinimum' && ( typeof c.value === 'number' || typeof c.value === 'bigint' )){ exclMin = c.value }
-        else if( c.type === 'exclusiveMaximum' && ( typeof c.value === 'number' || typeof c.value === 'bigint' )){ exclMax = c.value }
+        if( c.type === 'minimum' && ( typeof c.value === 'number' || typeof c.value === 'bigint' ))
+        {
+            if( min === undefined || cmpNumeric( c.value, min ) > 0 ){ min = c.value }
+        }
+        else if( c.type === 'maximum' && ( typeof c.value === 'number' || typeof c.value === 'bigint' ))
+        {
+            if( max === undefined || cmpNumeric( c.value, max ) < 0 ){ max = c.value }
+        }
+        else if( c.type === 'exclusiveMinimum' && ( typeof c.value === 'number' || typeof c.value === 'bigint' ))
+        {
+            if( exclMin === undefined || cmpNumeric( c.value, exclMin ) > 0 ){ exclMin = c.value }
+        }
+        else if( c.type === 'exclusiveMaximum' && ( typeof c.value === 'number' || typeof c.value === 'bigint' ))
+        {
+            if( exclMax === undefined || cmpNumeric( c.value, exclMax ) < 0 ){ exclMax = c.value }
+        }
         else if( c.type === 'positive' ){ positive = true }
         else if( c.type === 'nonNegative' ){ nonNegative = true }
         else if( c.type === 'negative' ){ negative = true }
@@ -761,16 +930,72 @@ export function evaluateConstraintContradictions( parsedConstraints: ParsedConst
                 errors.push( `Invalid constraint: MultipleOf<${String( c.value )}> must be greater than 0` );
             }
         }
-        else if( c.type === 'minLength' && typeof c.value === 'number' ){ minLength = c.value }
-        else if( c.type === 'maxLength' && typeof c.value === 'number' ){ maxLength = c.value }
-        else if( c.type === 'minItems' && typeof c.value === 'number' ){ minItems = c.value }
-        else if( c.type === 'maxItems' && typeof c.value === 'number' ){ maxItems = c.value }
-        else if( c.type === 'minContains' && typeof c.value === 'number' ){ minContains = c.value }
-        else if( c.type === 'maxContains' && typeof c.value === 'number' ){ maxContains = c.value }
-        else if( c.type === 'minProperties' && typeof c.value === 'number' ){ minProps = c.value }
-        else if( c.type === 'maxProperties' && typeof c.value === 'number' ){ maxProps = c.value }
-        else if( c.type === 'minDate' && typeof c.value === 'string' ){ minDate = c.value }
-        else if( c.type === 'maxDate' && typeof c.value === 'string' ){ maxDate = c.value }
+        else if( c.type === 'minLength' && typeof c.value === 'number' )
+        {
+            if( minLength === undefined || c.value > minLength ){ minLength = c.value }
+        }
+        else if( c.type === 'maxLength' && typeof c.value === 'number' )
+        {
+            if( maxLength === undefined || c.value < maxLength ){ maxLength = c.value }
+        }
+        else if( c.type === 'minItems' && typeof c.value === 'number' )
+        {
+            if( minItems === undefined || c.value > minItems ){ minItems = c.value }
+        }
+        else if( c.type === 'maxItems' && typeof c.value === 'number' )
+        {
+            if( maxItems === undefined || c.value < maxItems ){ maxItems = c.value }
+        }
+        else if( c.type === 'minContains' && typeof c.value === 'number' )
+        {
+            if( minContains === undefined || c.value > minContains ){ minContains = c.value }
+        }
+        else if( c.type === 'maxContains' && typeof c.value === 'number' )
+        {
+            if( maxContains === undefined || c.value < maxContains ){ maxContains = c.value }
+        }
+        else if( c.type === 'minProperties' && typeof c.value === 'number' )
+        {
+            if( minProps === undefined || c.value > minProps ){ minProps = c.value }
+        }
+        else if( c.type === 'maxProperties' && typeof c.value === 'number' )
+        {
+            if( maxProps === undefined || c.value < maxProps ){ maxProps = c.value }
+        }
+        else if( c.type === 'minDate' && typeof c.value === 'string' )
+        {
+            if( minDate === undefined )
+            {
+                minDate = c.value;
+            }
+            else
+            {
+                const curTs = Date.parse( c.value );
+                const prevTs = Date.parse( minDate );
+
+                if( !Number.isNaN( curTs ) && ( Number.isNaN( prevTs ) || curTs > prevTs ))
+                {
+                    minDate = c.value;
+                }
+            }
+        }
+        else if( c.type === 'maxDate' && typeof c.value === 'string' )
+        {
+            if( maxDate === undefined )
+            {
+                maxDate = c.value;
+            }
+            else
+            {
+                const curTs = Date.parse( c.value );
+                const prevTs = Date.parse( maxDate );
+
+                if( !Number.isNaN( curTs ) && ( Number.isNaN( prevTs ) || curTs < prevTs ))
+                {
+                    maxDate = c.value;
+                }
+            }
+        }
         else if( c.type === 'pattern' && typeof c.value === 'string' )
         {
             let syntaxOk = true;
@@ -1430,6 +1655,128 @@ function findEnclosingFunction( node: ts.Node ): ts.FunctionLikeDeclaration | un
     return undefined;
 }
 
+function findUnresolvedTypeError(
+    type    : ts.Type,
+    checker : ts.TypeChecker,
+    visited : Set<ts.Type> = new Set(),
+    depth   : number = 0
+): string | undefined
+{
+    if( depth > MAX_STATIC_DEPTH || visited.has( type )){ return undefined }
+
+    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+
+    if(( flags & ts.TypeFlags.TypeParameter ) !== 0 )
+    {
+        const name = typeSymbolName( type ) || 'T';
+
+        return `Cannot compile macro for unresolved type parameter '${name}'. Provide a concrete type argument.`;
+    }
+
+    if(( flags & UNRESOLVED_TYPE_FLAGS ) !== 0 )
+    {
+        const kind = ( flags & ts.TypeFlags.Conditional ) !== 0
+            ? 'conditional type'
+            : ( flags & ts.TypeFlags.IndexedAccess ) !== 0
+                ? 'indexed access type'
+                : ( flags & ts.TypeFlags.Index ) !== 0
+                    ? 'index (keyof) type'
+                    : 'substitution type';
+
+        return `Cannot compile macro for deferred/unresolved ${kind} depending on a type parameter. Provide a concrete type argument.`;
+    }
+
+    visited.add( type );
+
+    try
+    {
+        if( !( flags & ts.TypeFlags.Boolean ) && typeof type.isUnion === 'function' && type.isUnion())
+        {
+            for( const arm of type.types )
+            {
+                const err = findUnresolvedTypeError( arm, checker, visited, depth + 1 );
+
+                if( err ){ return err }
+            }
+
+            return undefined;
+        }
+
+        if( typeof type.isIntersection === 'function' && type.isIntersection())
+        {
+            for( const arm of type.types )
+            {
+                if( isConstraintOnlyType( arm, checker ) || isBrandOnlyType( arm, checker )){ continue }
+
+                const err = findUnresolvedTypeError( arm, checker, visited, depth + 1 );
+
+                if( err ){ return err }
+            }
+
+            return undefined;
+        }
+
+        const symName = typeSymbolName( type );
+
+        if(
+            symName === 'Date' || symName === 'URL' || symName === 'RegExp' ||
+            symName === 'Promise' || symName === 'File' || symName === 'Blob' ||
+            symName === 'Function' ||
+            ( symName !== undefined && BUFFER_LIKE.has( symName )) ||
+            resolveAmbientBuiltinName( type ) !== undefined
+        )
+        {
+            return undefined;
+        }
+
+        if( checker.isTupleType( type ) || checker.isArrayType( type ) || symName === 'Set' || symName === 'ReadonlySet' || symName === 'Map' || symName === 'ReadonlyMap' )
+        {
+            const typeArgs = checker.getTypeArguments( type as ts.TypeReference ) || ( type as ts.TypeReference ).typeArguments || [];
+
+            for( const arg of typeArgs )
+            {
+                const err = findUnresolvedTypeError( arg, checker, visited, depth + 1 );
+
+                if( err ){ return err }
+            }
+
+            return undefined;
+        }
+
+        if(
+            ( flags & ts.TypeFlags.Object ) !== 0 &&
+            typeof type.getCallSignatures === 'function' &&
+            type.getCallSignatures().length === 0 &&
+            typeof type.getConstructSignatures === 'function' &&
+            type.getConstructSignatures().length === 0
+        )
+        {
+            for( const prop of getTypeProps( type, checker ))
+            {
+                if( isIgnoredPropertySymbol( prop )){ continue }
+
+                const propType = getPropertyType( type, prop, checker );
+                const err = findUnresolvedTypeError( propType, checker, visited, depth + 1 );
+
+                if( err ){ return err }
+            }
+
+            const strIndex = checker.getIndexInfoOfType( type, ts.IndexKind.String );
+
+            if( strIndex )
+            {
+                return findUnresolvedTypeError( strIndex.type, checker, visited, depth + 1 );
+            }
+        }
+
+        return undefined;
+    }
+    finally
+    {
+        visited.delete( type );
+    }
+}
+
 function resolveReturnCheckType( fn: ts.FunctionLikeDeclaration, checker: ts.TypeChecker ): ts.Type
 {
     const rawType = checker.getTypeFromTypeNode( fn.type! );
@@ -1555,7 +1902,7 @@ export function collectStaticConstraintDiagnostics(
             const returnType = resolveReturnCheckType( node, checker );
             checkExpressionAgainstType( node.body, returnType, checker, rawDiagnostics );
         }
-        else if( ts.isCallExpression( node ) && node.typeArguments?.[0])
+        else if( ts.isCallExpression( node ))
         {
             let fnName: string | undefined;
 
@@ -1593,44 +1940,74 @@ export function collectStaticConstraintDiagnostics(
 
             if( fnName && ALL_MACRO_FUNCTIONS.has( fnName ))
             {
-                const typeNode = node.typeArguments[0];
-                checkTypeNodeContradictions( typeNode, checker, rawDiagnostics, sourceFile );
+                const typeNode = node.typeArguments?.[0];
 
-                if( STATIC_MACRO_FUNCTIONS.has( fnName ) && node.arguments[0])
+                if( typeNode )
                 {
-                    const type = wrapTypeNodeWithJsDoc( typeNode, checker.getTypeFromTypeNode( typeNode ), checker );
+                    checkTypeNodeContradictions( typeNode, checker, rawDiagnostics, sourceFile );
 
-                    if( fnName === 'parse' || fnName === 'safeParse' )
+                    const rawType = checker.getTypeFromTypeNode( typeNode );
+                    const unresolvedMsg = findUnresolvedTypeError( rawType, checker );
+
+                    if( unresolvedMsg )
                     {
-                        const src = resolveStaticParseSource( node.arguments[1], checker );
+                        rawDiagnostics.push( createDiagnostic( typeNode, unresolvedMsg, MACRO_MISUSE_DIAGNOSTIC_CODE ));
+                    }
 
-                        if( src === 'string' )
-                        {
-                            checkExpressionAgainstType( node.arguments[0], type, checker, rawDiagnostics );
-                        }
-                        else if( src === 'json' )
-                        {
-                            const rawConst = tryGetConstantValue( node.arguments[0]);
+                    if( STATIC_MACRO_FUNCTIONS.has( fnName ) && node.arguments[0])
+                    {
+                        const type = wrapTypeNodeWithJsDoc( typeNode, rawType, checker );
 
-                            if( rawConst?.kind === 'string' )
+                        if( fnName === 'parse' || fnName === 'safeParse' )
+                        {
+                            const src = resolveStaticParseSource( node.arguments[1], checker );
+
+                            if( src === 'string' )
                             {
-                                const targetNode = unwrapExpression( node.arguments[0]);
+                                checkExpressionAgainstType( node.arguments[0], type, checker, rawDiagnostics );
+                            }
+                            else if( src === 'json' )
+                            {
+                                const rawConst = tryGetConstantValue( node.arguments[0]);
 
-                                try
+                                if( rawConst?.kind === 'string' )
                                 {
-                                    const parsed = JSON.parse( rawConst.value );
-                                    checkRuntimeConstantAgainstType( parsed, type, checker, rawDiagnostics, targetNode, 0 );
-                                }
-                                catch
-                                {
-                                    rawDiagnostics.push( createDiagnostic( targetNode, `Invalid JSON literal passed to ${fnName}` ));
+                                    const targetNode = unwrapExpression( node.arguments[0]);
+
+                                    try
+                                    {
+                                        const parsed = JSON.parse( rawConst.value );
+                                        checkRuntimeConstantAgainstType( parsed, type, checker, rawDiagnostics, targetNode, 0 );
+                                    }
+                                    catch
+                                    {
+                                        rawDiagnostics.push( createDiagnostic( targetNode, `Invalid JSON literal passed to ${fnName}` ));
+                                    }
                                 }
                             }
                         }
+                        else
+                        {
+                            checkExpressionAgainstType( node.arguments[0], type, checker, rawDiagnostics );
+                        }
                     }
-                    else
+                }
+                else if( !INFER_VALUE_ARG_MACROS.has( fnName ))
+                {
+                    rawDiagnostics.push( createDiagnostic(
+                        node.expression,
+                        `Macro '${fnName}()' requires an explicit type argument (e.g. ${fnName}<MyType>(...)).`,
+                        MACRO_MISUSE_DIAGNOSTIC_CODE
+                    ));
+                }
+                else if( node.arguments[0])
+                {
+                    const argType = checker.getTypeAtLocation( node.arguments[0]);
+                    const unresolvedMsg = findUnresolvedTypeError( argType, checker );
+
+                    if( unresolvedMsg )
                     {
-                        checkExpressionAgainstType( node.arguments[0], type, checker, rawDiagnostics );
+                        rawDiagnostics.push( createDiagnostic( node.arguments[0], unresolvedMsg, MACRO_MISUSE_DIAGNOSTIC_CODE ));
                     }
                 }
             }
@@ -1906,37 +2283,64 @@ export function collectCodeFixesAtPosition(
 const STATIC_DIAGNOSTICS_INSTALLED = Symbol.for( '@webergency-utils/typechecker:static-diagnostics-installed' );
 
 /**
- * Analyze the program and patch getSemanticDiagnostics so constant constraint violations appear in tsc/IDE.
+ * Lazily patch `program.getSemanticDiagnostics` so static constraint & macro diagnostics
+ * are computed and cached per `ts.SourceFile` on demand instead of eagerly scanning the whole program.
  */
-export function installStaticConstraintDiagnostics( program: ts.Program )
+export function installStaticConstraintDiagnostics( program: ts.Program ): ts.Diagnostic[]
 {
     if(( program as any )[STATIC_DIAGNOSTICS_INSTALLED])
     {
         return ( program as any )[STATIC_DIAGNOSTICS_INSTALLED] as ts.Diagnostic[];
     }
 
-    const checker = program.getTypeChecker();
+    const perFileCache = new Map<ts.SourceFile, ts.Diagnostic[]>();
     const collected: ts.Diagnostic[] = [];
+    let fullScanDone = false;
 
-    for( const sourceFile of program.getSourceFiles())
+    const getForFile = ( sourceFile: ts.SourceFile ): ts.Diagnostic[] =>
     {
-        if( sourceFile.isDeclarationFile ){ continue }
+        if( sourceFile.isDeclarationFile || sourceFile.fileName.includes( 'node_modules' ))
+        {
+            return [];
+        }
 
-        if( sourceFile.fileName.includes( 'node_modules' )){ continue }
+        const cached = perFileCache.get( sourceFile );
 
-        collected.push( ...collectStaticConstraintDiagnostics( sourceFile, checker ));
-    }
+        if( cached ){ return cached }
+
+        const checker = program.getTypeChecker();
+        const diags = collectStaticConstraintDiagnostics( sourceFile, checker );
+        perFileCache.set( sourceFile, diags );
+
+        if( diags.length > 0 ){ collected.push( ...diags ) }
+
+        return diags;
+    };
 
     const previous = program.getSemanticDiagnostics.bind( program );
 
     program.getSemanticDiagnostics = (( sourceFile?: ts.SourceFile, cancellationToken?: ts.CancellationToken ) =>
     {
         const base = previous( sourceFile, cancellationToken );
-        const extra = sourceFile
-            ? collected.filter( d => d.file === sourceFile )
-            : collected;
 
-        return [ ...base, ...extra ];
+        if( sourceFile )
+        {
+            const extra = getForFile( sourceFile );
+
+            return extra.length > 0 ? [ ...base, ...extra ] : base;
+        }
+
+        if( !fullScanDone )
+        {
+            for( const sf of program.getSourceFiles())
+            {
+                getForFile( sf );
+            }
+
+            fullScanDone = true;
+        }
+
+        return collected.length > 0 ? [ ...base, ...collected ] : base;
     }) as typeof program.getSemanticDiagnostics;
 
     ( program as any )[STATIC_DIAGNOSTICS_INSTALLED] = collected;

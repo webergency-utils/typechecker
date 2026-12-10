@@ -162,11 +162,27 @@ export function getValueAtPath( obj: any, path: string ): any
 
             if( current instanceof Map )
             {
-                current = current.has( inner ) ? current.get( inner ) : current.get( Number( inner ));
+                if( current.has( inner ))
+                {
+                    current = current.get( inner );
+                }
+                else
+                {
+                    const num = inner === '' ? NaN : Number( inner );
+                    current = !Number.isNaN( num ) ? current.get( num ) : undefined;
+                }
             }
             else
             {
-                const idx = parseInt( inner, 10 );
+                if( inner === '' ){ return undefined }
+
+                const idx = Number( inner );
+
+                if( !Number.isInteger( idx ) || idx < 0 || !Object.hasOwn( current, idx ))
+                {
+                    return undefined;
+                }
+
                 current = current[idx];
             }
         }

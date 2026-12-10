@@ -114,9 +114,10 @@ function importsSymbol( reference: ts.Identifier, declaration: ts.Declaration, c
 
 /** Locate the import in `sourceFile` that brings `declaration` into scope, to re-import it under our own name. */
 function findImportOf(
-    sourceFile: ts.SourceFile,
-    declaration: ts.Declaration,
-    checker: ts.TypeChecker
+    sourceFile     : ts.SourceFile,
+    declaration    : ts.Declaration,
+    checker        : ts.TypeChecker,
+    allowNamespace : boolean = false
 ): { importedName : string, module : string } | undefined
 {
     for( const statement of sourceFile.statements )
@@ -136,13 +137,41 @@ function findImportOf(
 
         const bindings = clause.namedBindings;
 
-        if( !bindings || !ts.isNamedImports( bindings )){ continue }
+        if( !bindings ){ continue }
 
-        for( const element of bindings.elements )
+        if( ts.isNamedImports( bindings ))
         {
-            if( importsSymbol( element.name, declaration, checker ))
+            for( const element of bindings.elements )
             {
-                return { importedName : ( element.propertyName || element.name ).text, module };
+                if( importsSymbol( element.name, declaration, checker ))
+                {
+                    return { importedName : ( element.propertyName || element.name ).text, module };
+                }
+            }
+        }
+        else if( allowNamespace && ts.isNamespaceImport( bindings ))
+        {
+            const nsSymbol = checker.getSymbolAtLocation( bindings.name );
+            const targetNs = nsSymbol && ( nsSymbol.flags & ts.SymbolFlags.Alias )
+                ? checker.getAliasedSymbol( nsSymbol )
+                : nsSymbol;
+
+            if( targetNs )
+            {
+                for( const exp of checker.getExportsOfModule( targetNs ))
+                {
+                    const resolvedExp = ( exp.flags & ts.SymbolFlags.Alias )
+                        ? checker.getAliasedSymbol( exp )
+                        : exp;
+
+                    if(
+                        resolvedExp.valueDeclaration === declaration ||
+                        resolvedExp.declarations?.includes( declaration ) === true
+                    )
+                    {
+                        return { importedName : exp.getName(), module };
+                    }
+                }
             }
         }
     }
@@ -188,7 +217,7 @@ export function createCustomFunctionScope( sourceFile: ts.SourceFile, checker: t
             return identity.name;
         }
 
-        const source = findImportOf( sourceFile, declaration, checker );
+        const source = findImportOf( sourceFile, declaration, checker, kind === 'class' );
 
         if( !source )
         {

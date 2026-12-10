@@ -45,7 +45,7 @@ if (result.success) {
 
 This package is a TypeScript compiler plugin (transformer). You must compile with a compiler patcher such as `ts-patch` so the transformer can hook into `tsc`.
 
-**Requirements:** Node.js `>=22.0.0` and peer dependency `typescript` `>=5.0.0` (provides the compiler API the transformer and language service plugin use).
+**Requirements:** Node.js `>=22.0.0`. `typescript` `>=5.0.0` is an optional peer dependency (required for the AOT compiler transformer and language service plugin; not required for runtime-only `/runtime/*` or `validateSchema` consumers).
 
 There are **no runtime `dependencies`**—only the peer `typescript` and your build tooling.
 
@@ -87,7 +87,11 @@ Register the typechecker **transformer** (and optionally the language service pl
 }
 ```
 
-The `transform` entry is required for AOT validation. The `name` entry enables IDE constraint diagnostics via the language service plugin.
+The `transform` entry is required for AOT validation. The `name` entry enables IDE constraint diagnostics via the language service plugin and accepts optional `{ enabled?: boolean, severity?: 'error' | 'warning' }` settings (defaults: `enabled: true`, `severity: 'error'`):
+
+```json
+{ "name": "@webergency-utils/typechecker/plugin", "enabled": true, "severity": "warning" }
+```
 
 ### 4. Bundler Plugins (Optional — Vite, Rollup, Webpack, esbuild)
 
@@ -108,6 +112,30 @@ export default defineConfig({
 ```
 
 Rollup (`@webergency-utils/typechecker/rollup`), Webpack (`@webergency-utils/typechecker/webpack`), and esbuild (`@webergency-utils/typechecker/esbuild`) each expose a dedicated default export, and all adapters are also exported from `@webergency-utils/typechecker/unplugin`:
+
+```typescript
+// vitest.config.ts
+import { defineConfig } from 'vitest/config';
+import typecheckerVite from '@webergency-utils/typechecker/vite';
+
+export default defineConfig({
+  plugins: [typecheckerVite({ tsconfig: './tsconfig.json' })],
+  test: { environment: 'node' },
+});
+```
+
+```typescript
+// build.mjs (esbuild)
+import { build } from 'esbuild';
+import typecheckerEsbuild from '@webergency-utils/typechecker/esbuild';
+
+await build({
+  entryPoints: ['src/index.ts'],
+  bundle: true,
+  outfile: 'dist/index.js',
+  plugins: [typecheckerEsbuild({ tsconfig: './tsconfig.json' })],
+});
+```
 
 ```typescript
 import {
@@ -144,16 +172,17 @@ graph TD
 
 ### External dependencies
 
-- **Required peer:** `typescript` (`>=5.0.0`) — compiler API for the transformer and optional language service plugin.
+- **Optional peer:** `typescript` (`>=5.0.0`) — compiler API for the transformer and optional language service plugin (not required for runtime-only `/runtime/*` or `validateSchema` consumers).
 - **Build tooling:** `ts-patch` (for `tsc` builds) or `@webergency-utils/typechecker/unplugin` / `@webergency-utils/typechecker/vite` (for Vite, Rollup, Webpack, and esbuild).
 - **Runtime dependencies:** none.
 
 ### Static Constraint Diagnostics & IDE Quick Fixes
 
-The package includes an IDE / Language Service plugin (`@webergency-utils/typechecker/plugin`) and build-time static analyzer that surface two compile-time diagnostic codes:
+The package includes an IDE / Language Service plugin (`@webergency-utils/typechecker/plugin`) and build-time static analyzer that surface three compile-time diagnostic codes:
 
-- **`90001` — Constant Literal Violation**: Flags literal assignments, arguments, defaults, and `as` / `satisfies` expressions that violate type constraints (supporting `{path}` and `{value}` message placeholders, with `{value}` masked as `[REDACTED]` on `tag.Secret` fields).
+- **`90001` — Constant Literal Violation**: Flags literal assignments, arguments, defaults, and `as` / `satisfies` expressions that violate type constraints—including `format` and `pattern` string literals (supporting `{path}` and `{value}` message placeholders, with `{value}` masked as `[REDACTED]` on `tag.Secret` fields).
 - **`90002` — Contradictory / Invalid Constraint**: Flags impossible or unsafe constraint combinations on type aliases, interfaces, and annotations (e.g. `Minimum<20> & Maximum<5>`, `Positive & Negative`, `MultipleOf<0>`, `MinLength<8> & MaxLength<3>`, `MinDate<'2026-01-01'> & MaxDate<'2025-01-01'>`, invalid ISO dates, or ReDoS-vulnerable `Pattern` regexes).
+- **`90003` — Macro Misuse**: Flags unresolved generic type parameters / deferred types (`Conditional`, `IndexedAccess`, `keyof`, `Substitution`) in `<T>` or missing explicit `<T>` type arguments on AOT macros that require one (`is`, `validate`, `assert`, `assertGuard`, `parse`, `safeParse`, `parser`, `jsonSchema`, `standardSchema`, `validator`, `serializer`, `cloner`, `pruner`, `random`, `randomGenerator`).
 - **LSP Quick Fixes (`getCodeFixesAtPosition`)**: Offers one-click editor quick fixes to swap contradictory `min`/`max` bounds (`90002`) or clamp out-of-range numeric literals to the nearest valid bound (`90001`).
 
 ```typescript
@@ -170,7 +199,7 @@ type BadRange = number & constraint.Minimum<20> & constraint.Maximum<5>;
 
 ## Glossary
 
-- [`validate`](src/index.ts): Validates a value against a type, returning a structured result containing the validation status and a detailed list of errors.
+- [`validate`](src/index.ts) / [`validateAsync`](src/index.ts): Validates a value against a type (sync AOT macro or async helper supporting async `constraint.Custom` predicates), returning a structured result with errors.
 - [`is`](src/index.ts): A type guard for `T`. Always mutates in place; `from` may coerce nested fields. Root replacement fails the guard.
 - [`assert`](src/index.ts): Validates a value and returns it, throwing a validation error on failure (supports `from` coercion).
 - [`assertGuard`](src/index.ts): Asserts a value is `T`. Always mutates in place; `from` may coerce nested fields. Root replacement throws.
@@ -179,7 +208,7 @@ type BadRange = number & constraint.Minimum<20> & constraint.Maximum<5>;
 - [`serializer`](src/index.ts): AOT macro that compiles a reusable `CompiledSerializer<SerializeInput<T>>` callable with `.stringify()`, `.safe()`, and `.safeSerialize()` for JSON or query strings. Default `transform` / `replacer` are closed over at create time and can be overridden per call.
 - [`stringify`](src/index.ts): AOT macro that structurally checks and serializes a value of type `SerializeInput<T>` (omitting `tag.WriteOnly` and `tag.Secret` properties). `transform` / `replacer` are per-call.
 - [`safeSerialize`](src/index.ts): AOT macro that structurally checks and serializes a value without throwing, returning `SafeSerializeResult` (`{ success: true, data: string }` or `{ success: false, error: SerializationError }`).
-- [`parse`](src/index.ts): AOT macro that parses wire inputs (`from: 'json' | 'query' | 'string' | 'formData' | 'headers'`) into `ParseOutput<T>`. Optional `reviver`, `transform`, and compile-time `propertyCasing`.
+- [`parse`](src/index.ts) / [`parseAsync`](src/index.ts): Parses wire inputs (`from: 'json' | 'query' | 'string' | 'formData' | 'headers'`) into `ParseOutput<T>` (sync AOT macro or async helper supporting async `constraint.Custom` predicates). Optional `reviver`, `transform`, and compile-time `propertyCasing`.
 - [`parser`](src/index.ts): AOT macro that compiles a reusable `CompiledParser<ParseOutput<T>, Input>` callable with `.parse()`, `.safe()`, `.safeParse()`, and `['~standard']` (Standard Schema v1). Default `reviver` / `transform` are closed over at create time and can be overridden per call.
 - [`safeParse`](src/index.ts): AOT macro that parses and validates wire inputs without throwing, returning `SafeParseResult<ParseOutput<T>>` (`{ success: true, data }` or `{ success: false, error: ParseError }`).
 - [`clone`](src/index.ts) / [`cloner`](src/index.ts): AOT deep-cloner macros that allocate fresh containers/exotics for `T` while omitting undeclared excess object keys.
@@ -194,7 +223,8 @@ type BadRange = number & constraint.Minimum<20> & constraint.Maximum<5>;
 - [`WithModifiers`](src/runtime/tags.ts): A utility type that applies constraint, format, or transformation tags to properties of deeply nested or external types using dot-separated path mappings.
 - [`ResolveDefaults`](src/runtime/tags.ts): A helper type that removes the optional flag (`?`) from properties that have defined default values.
 - [`convertPropertyCasing`](src/runtime/casing.ts): A runtime utility to recursively change the casing of object keys.
-- [`toZodIssues`](src/runtime/validators.ts) / [`groupErrorsByPath`](src/runtime/validators.ts): Transform or group validation errors (including nested union `issues`).
+- [`registerFormat`](src/runtime/validators.ts) / [`unregisterFormat`](src/runtime/validators.ts) / [`hasFormat`](src/runtime/validators.ts) / [`clearCustomFormats`](src/runtime/validators.ts): Runtime registry for custom `format` checks (shared across ESM/CJS via `Symbol.for`).
+- [`toZodIssues`](src/runtime/validators.ts) / [`groupErrorsByPath`](src/runtime/validators.ts) / [`formatValidationErrors`](src/runtime/validators.ts): Transform, group, or format validation errors (including nested union `issues`).
 - [`ZodLikeError`](src/runtime/validators.ts): Error class wrapping validation errors in a structure compatible with libraries expecting Zod errors.
 - [`@webergency-utils/typechecker/transformer`](src/transformer.ts): `ts-patch` transform entry for AOT rewrite.
 - [`@webergency-utils/typechecker/unplugin`](src/unplugin.ts) / [`@webergency-utils/typechecker/vite`](src/unplugin.ts): Bundler plugin adapters for Vite, Rollup, Webpack, and esbuild.
@@ -280,6 +310,21 @@ Compiles a reusable first-class validator object for type `T` with default optio
   const user = checkUser.assert(rawInput);
   ```
 
+#### `validateAsync<T>(validator, input, options?): Promise<IValidation<T>>` / `parseAsync<T>(parser, input, options?): Promise<IValidation<T>>`
+
+Async runtime helpers that run a compiled validator (`validator<T>()`, `compileSchema(...)`) or compiled parser (`parser<T>()`) and await any async `constraint.Custom` predicates, while keeping synchronous `validate`/`is`/`assert`/`parse`/`safeParse` 100% synchronous.
+
+- **Example**:
+  ```typescript
+  import { validator, parser, validateAsync, parseAsync } from '@webergency-utils/typechecker';
+
+  const checkUser = validator<User>();
+  const parseUser = parser<User>();
+
+  const res = await validateAsync<User>(checkUser, input, { mode: 'strip' });
+  const parsed = await parseAsync<User>(parseUser, rawJson);
+  ```
+
 #### `standardSchema<T>(options?: ValidationMode | ValidationOptions): StandardSchemaV1<T, ResolveDefaults<T>>`
 
 Creates a [Standard Schema v1](https://standardschema.dev) (`~standard`) object for type `T`, compatible with tRPC, TanStack Router/Form, Hono, and other Standard Schema consumers.
@@ -311,7 +356,7 @@ Generates a JSON Schema object matching type `T` at compile time.
   const openApi30 = jsonSchema<User>('openapi-3.0');
   ```
 
-#### `validateSchema<T = unknown>(schema: JsonSchema, input: unknown, options?: ValidationMode | ValidationOptions): IValidation<T>`
+#### `validateSchema<T = unknown>(schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | ValidationOptions): IValidation<T>`
 
 Validates `input` against a **runtime JSON Schema** value (not a TypeScript generic).
 
@@ -328,7 +373,7 @@ Schema `pattern` values are rejected when they exceed the safety limit or contai
 Arrays are not valid schemas.
 
 - **Parameters**:
-  - `schema`: JSON Schema object.
+  - `schema`: JSON Schema object or boolean.
   - `input`: The value to validate.
   - `options` (optional): Same as `validate`.
 - **Example**:
@@ -336,21 +381,36 @@ Arrays are not valid schemas.
   const result = validateSchema({ type: 'string', minLength: 2 }, name);
   ```
 
-#### `isSchema(schema: JsonSchema, input: unknown, options?: ValidationMode | GuardOptions): boolean`
+#### `isSchema<T = unknown>(schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | GuardOptions): input is T`
 
 Schema type-predicate. Always mutates in place; root replacement fails the guard.
 
-#### `assertSchema<T = unknown>(schema: JsonSchema, input: unknown, options?: ValidationMode | AssertOptions): T`
+#### `assertSchema<T = unknown>(schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | AssertOptions): T`
 
 Like `assert`, but against a JSON Schema value.
 
-#### `assertGuardSchema(schema: JsonSchema, input: unknown, options?: ValidationMode | AssertGuardOptions): void`
+#### `assertGuardSchema<T = unknown>(schema: JsonSchema | boolean, input: unknown, options?: ValidationMode | AssertGuardOptions): asserts input is T`
 
 Like `assertGuard`, but against a JSON Schema value. Root replacement throws.
 
-#### `compileSchema<T = unknown>(schema: JsonSchema | boolean): CompiledSchema<T>` / `getOrCompileSchema<T = unknown>(schema: JsonSchema | boolean): CompiledSchema<T>`
+#### `compileSchema<T = unknown>(schema, { schemas?, useDefaults?, formatAssertion? }?): CompiledSchema<T>` / `getOrCompileSchema<T = unknown>(schema, options?): CompiledSchema<T>`
 
-Compiles a runtime JSON Schema into a reusable `CompiledSchema<T>` validator function (also implementing `StandardSchemaV1` via `['~standard']`). `getOrCompileSchema` caches compiled schemas in a `WeakMap` keyed by the schema object reference. Also available from `@webergency-utils/typechecker/runtime/schema-compiler`.
+Compiles a runtime JSON Schema (including OpenAPI `discriminator` dispatch on `oneOf`/`anyOf` and `$id` base-URI scoping) into a reusable `CompiledSchema<T>` validator function (also implementing `StandardSchemaV1` via `['~standard']`). `getOrCompileSchema` caches optionless compiled schemas in a `WeakMap` keyed by the schema object reference. Also available from `@webergency-utils/typechecker/runtime/schema-compiler`.
+
+- **Options**:
+  - `schemas?: Record<string, JsonSchema | boolean>`: External/multi-document `$ref` registry keyed by URI / `$id`.
+  - `useDefaults?: boolean` (default `false`): Fill missing own object properties from property schema `default` values (deep-cloning defaults and respecting `mutate: false`).
+  - `formatAssertion?: boolean` (default `true`): Set to `false` to treat JSON Schema `format` keywords as annotation-only per JSON Schema 2020-12.
+- **Example**:
+  ```typescript
+  import { compileSchema } from '@webergency-utils/typechecker';
+
+  const validateOrder = compileSchema(orderSchema, {
+    schemas: { 'https://example.com/common.json': commonSchema },
+    useDefaults: true,
+    formatAssertion: true,
+  });
+  ```
 
 ---
 
@@ -358,7 +418,7 @@ Compiles a runtime JSON Schema into a reusable `CompiledSchema<T>` validator fun
 
 These are AOT macros rewritten by the transformer into hoisted `__ser_*` / `__parse_*` functions that call `@webergency-utils/typechecker/runtime`.
 
-#### `serializer<T>(options?: ValidationMode | SerializerOptions): CompiledSerializer<T>`
+#### `serializer<T>(options?: ValidationMode | SerializerOptions): CompiledSerializer<SerializeInput<T>>`
 
 Compiles a reusable first-class serializer object for `T` (callable directly or via `.stringify()`, `.safe()`, and `.safeSerialize()`).
 
@@ -382,7 +442,7 @@ Compiles a reusable first-class serializer object for `T` (callable directly or 
   });
   ```
 
-#### `stringify<T>(input: T, options?: ValidationMode | SerializerOptions): string`
+#### `stringify<T>(input: SerializeInput<T>, options?: ValidationMode | SerializerOptions): string`
 
 Same codegen as `serializer`, invoked immediately on `input`. Compile-time options (`mode`, `format`/`to`, `unionResolution`, `propertyCasing`, `bigintAs`) must be static literals or `const` bindings; `transform` / `replacer` are forwarded at runtime.
 
@@ -392,7 +452,7 @@ Same codegen as `serializer`, invoked immediately on `input`. Compile-time optio
   const qs = stringify<Search>(search, { format: 'query' });
   ```
 
-#### `safeSerialize<T>(input: T, options?: ValidationMode | SerializerOptions): SafeSerializeResult`
+#### `safeSerialize<T>(input: SerializeInput<T>, options?: ValidationMode | SerializerOptions): SafeSerializeResult`
 
 Non-throwing structural check + serialization into `{ success: true, data: string }` or `{ success: false, error: SerializationError }`.
 
@@ -443,9 +503,9 @@ Single-pass parse + validate into `ParseOutput<T>` (resolving `tag.Default` and 
   const out = stringify<Event>(event, { transform: shift(-ms) });
   ```
 
-#### `parser<T>(options?: ValidationMode | ParseOptions): CompiledParser<ResolveDefaults<T>>`
+#### `parser<T>(options?: ValidationMode | ParseOptions): CompiledParser<ParseOutput<T>, Input>`
 
-Compiles a reusable first-class parser object for `T` (callable directly or via `.parse()`, `.safe()`, `.safeParse()`, and Standard Schema v1 `['~standard']`). Closes over default `reviver` and `transform` at create time and accepts per-call runtime overrides.
+Compiles a reusable first-class parser object for `T` (callable directly or via `.parse()`, `.safe()`, `.safeParse()`, and Standard Schema v1 `['~standard']`). `Input` narrows based on `options.from` (`FormDataLike` for `'formData'`, `HeadersInput` for `'headers'`, `string` for `'json' | 'query' | 'string'`, or `ParseInput` in the general overload). Closes over default `reviver` and `transform` at create time and accepts per-call runtime overrides.
 
 - **Example**:
   ```typescript
@@ -454,9 +514,9 @@ Compiles a reusable first-class parser object for `T` (callable directly or via 
   const safe = parseUser.safe(req.body);
   ```
 
-#### `safeParse<T>(input: string, options?: ValidationMode | ParseOptions): SafeParseResult<ResolveDefaults<T>>`
+#### `safeParse<T>(input: FormDataLike | HeadersInput | string | unknown, options?: ValidationMode | ParseOptions): SafeParseResult<ParseOutput<T>>`
 
-Non-throwing single-pass parse + validation into `{ success: true, data: ResolveDefaults<T> }` or `{ success: false, error: ParseError }`.
+Non-throwing single-pass parse + validation into `{ success: true, data: ParseOutput<T> }` or `{ success: false, error: ParseError }`.
 
 - **Example**:
   ```typescript
@@ -535,6 +595,38 @@ Special keys such as `__proto__` are preserved as own data properties without ch
   const apiResponse = convertPropertyCasing(user, 'camelCase');
   ```
 
+#### `registerFormat(name, check)` / `unregisterFormat(name)` / `hasFormat(name)` / `clearCustomFormats()`
+
+Manages runtime custom string formats shared across ESM and CJS boundaries (via `Symbol.for` on `globalThis`), checked automatically by `format.*` / `Format<'name'>` and runtime JSON Schema `format` validation.
+
+- `registerFormat(name: string, check: RegExp | ((value: string) => boolean)): void`: Registers a custom format validator.
+- `unregisterFormat(name: string): boolean`: Removes a custom format by name (`true` if present).
+- `hasFormat(name: string): boolean`: Returns `true` if `name` is a built-in format or a registered custom format.
+- `clearCustomFormats(): void`: Removes all registered custom formats (useful in test teardown).
+
+```typescript
+import { registerFormat, unregisterFormat, hasFormat, clearCustomFormats } from '@webergency-utils/typechecker';
+
+registerFormat('sku', /^SKU-[0-9]{4}$/);
+hasFormat('sku'); // true
+unregisterFormat('sku'); // true
+clearCustomFormats();
+```
+
+#### `formatValidationErrors(errors): Record<string, string[]>`
+
+Maps an array of `IValidationError` objects into a compact `{ [path]: string[] }` dictionary (using `'$'` for root-level errors), suitable for HTTP 400 responses or form error state.
+
+```typescript
+import { validate, formatValidationErrors } from '@webergency-utils/typechecker';
+
+const res = validate<User>(input);
+if (!res.success) {
+  const byField = formatValidationErrors(res.errors);
+  // e.g. { email: ['Format<email>'], age: ['Minimum<18>'] }
+}
+```
+
 #### `toZodIssues(errors: IValidationError[]): any[]` / `toStandardSchemaIssues(errors: IValidationError[]): StandardSchemaV1.Issue[]`
 
 Converts internal validation errors into Zod-compatible issues or Standard Schema v1 issues. Flattens nested union `issues` into a flat list.
@@ -594,8 +686,8 @@ Options for `is` / `isSchema`. Always mutate in place (no `mutate` / `errorFacto
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `mode` | `ValidationMode` | `'strict'` | Unknown-key policy (`strict` / `relaxed` / `strip`). Not coercion — see `ValidationMode` above. |
-| `from` | `'json' \| 'query' \| 'string' \| ((val, ctx) => any)` | `undefined` | In-place coercion for nested fields. `'string'` uses the same scalar coercions as `'query'` (no querystring parsing). Custom callbacks receive `(val, PathContext & { kind: CoercionKind })`. Root replacement fails the guard. |
-| `unionResolution` | `UnionResolutionMode` (`'specificity' \| 'declaration-order'`) | `'specificity'` | Compile-time union arm evaluation order. |
+| `from` | `'json' \| 'query' \| 'string' \| 'formData' \| 'headers' \| ((val, ctx) => any)` | `undefined` | In-place coercion for nested fields. `'string'` uses the same scalar coercions as `'query'` (no querystring parsing). Custom callbacks receive `(val, PathContext & { kind: CoercionKind })`. Root replacement fails the guard. |
+| `unionResolution` | `UnionResolution` (`'specificity' \| 'declaration-order'`) | `'specificity'` | Compile-time union arm evaluation order. |
 
 #### `interface AssertGuardOptions`
 
@@ -612,10 +704,10 @@ Extends `GuardOptions` for `validate` / `validateSchema` / `validator` / `standa
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `mode` | `ValidationMode` | `'strict'` | Unknown-key policy (`strict` / `relaxed` / `strip`). Not coercion — see `ValidationMode` above. |
-| `from` | `'json' \| 'query' \| 'string' \| ((val, ctx) => any)` | `undefined` | Input conversion mode. `'json'` revives JSON-impossible types. `'query'` also coerces querystring shapes (and may `parseQueryString`). `'string'` coerces a single already-decoded scalar like `'query'` but never parses a querystring. A custom function is `(val, { key, path, parent, root, index?, kind }) => any` and runs only on type mismatch. `kind` is a `CoercionKind` dispatch tag (not `typeof` / a TS type). `key` is the nearest named path segment (for `[n]` leaves, the closest named key above). |
+| `from` | `'json' \| 'query' \| 'string' \| 'formData' \| 'headers' \| ((val, ctx) => any)` | `undefined` | Input conversion mode. `'json'` revives JSON-impossible types. `'query'` also coerces querystring shapes (and may `parseQueryString`). `'string'` coerces a single already-decoded scalar like `'query'` but never parses a querystring. `'formData'` and `'headers'` decode `FormData` / `Headers` objects. A custom function is `(val, { key, path, parent, root, index?, kind }) => any` and runs only on type mismatch. `kind` is a `CoercionKind` dispatch tag (not `typeof` / a TS type). `key` is the nearest named path segment (for `[n]` leaves, the closest named key above). |
 | `mutate` | `boolean` | `false` | `true`: write in place while validating (half-changed input on failure is allowed; union arms still use a side tree). `false`: always allocate new containers. |
 | `transform` | `TransformFn \| TransformFn[]` | `undefined` | Opt-in typed rewrite after revival / `transform.*` tags. Same contract as `parse`. Not copied onto `is` / `assertGuard`. |
-| `unionResolution` | `UnionResolutionMode` (`'specificity' \| 'declaration-order'`) | `'specificity'` | Compile-time union arm evaluation order. |
+| `unionResolution` | `UnionResolution` (`'specificity' \| 'declaration-order'`) | `'specificity'` | Compile-time union arm evaluation order. |
 
 #### `interface AssertOptions`
 
@@ -638,10 +730,10 @@ Compile-time `mode` / `from` / `unionResolution` / `propertyCasing` must be stat
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `mode` | `ValidationMode` | `'strip'` | Unknown-key policy. |
-| `from` | `ParseSource` (`'json' \| 'query' \| 'string'`) | `'json'` | Wire decoder. See `parse`. |
-| `unionResolution` | `UnionResolutionMode` (`'specificity' \| 'declaration-order'`) | `'specificity'` | Compile-time union arm evaluation order. |
+| `from` | `ParseSource` (`'json' \| 'query' \| 'string' \| 'formData' \| 'headers'`) | `'json'` | Wire decoder. See `parse`. |
+| `unionResolution` | `UnionResolution` (`'specificity' \| 'declaration-order'`) | `'specificity'` | Compile-time union arm evaluation order. |
 | `propertyCasing` | `CasingFormat` | `undefined` | Zero-allocation AOT wire key casing mapped onto TypeScript property names. |
-| `reviver` | `JsonReviver` | `undefined` | After `JSON.parse` / `parseQueryString`. Ignored for `'string'`. |
+| `reviver` | `JsonReviver` | `undefined` | After `JSON.parse` / `parseQueryString` / `FormData` / `Headers` decoding. Ignored for `'string'`. |
 | `transform` | `TransformFn \| TransformFn[]` | `undefined` | Typed rewrite after revival / `transform.*` tags. |
 
 #### `interface SerializerOptions`
@@ -652,7 +744,7 @@ Compile-time `mode` / `format` / `unionResolution` / `propertyCasing` / `bigintA
 | :--- | :--- | :--- | :--- |
 | `mode` | `SerializationMode` | `'strip'` | Extra-property handling when no index signature is present. |
 | `format` / `to` | `SerializeFormat` (`'json' \| 'query'`) | `'json'` | Output encoding. |
-| `unionResolution` | `UnionResolutionMode` (`'specificity' \| 'declaration-order'`) | `'specificity'` | Compile-time union arm evaluation order. |
+| `unionResolution` | `UnionResolution` (`'specificity' \| 'declaration-order'`) | `'specificity'` | Compile-time union arm evaluation order. |
 | `propertyCasing` | `CasingFormat` | `undefined` | Zero-allocation AOT wire key casing emitted from TypeScript property names. |
 | `bigintAs` | `'string' \| 'number'` | `'string'` | JSON `bigint` encoding (`'string'` emits `"9007199254740993"`, `'number'` emits raw integer digits). |
 | `transform` | `TransformFn \| TransformFn[]` | `undefined` | Per-leaf rewrite **before** encode (`Date`s are still `Date`s). |
@@ -668,10 +760,10 @@ Returned by `validator<T>(options?)` and `createValidator(validator, options?)`.
 - `.assert(input: unknown, options?: ValidationMode | AssertOptions): T`
 - `.assertGuard(input: unknown, options?: ValidationMode | AssertGuardOptions): asserts input is T`
 
-#### `interface CompiledParser<T>` / `interface CompiledSerializer<T>`
+#### `interface CompiledParser<T, Input = string>` / `interface CompiledSerializer<T>`
 
-- `CompiledParser<T>` (returned by `parser<T>(options?)` and `createParser`): extends `StandardSchemaV1<string, T>` (`['~standard']`) and exposes `(input, overrideOptions?) => T`, `.parse(input, overrideOptions?)`, `.safe(input, overrideOptions?)`, and `.safeParse(input, overrideOptions?)`.
-- `CompiledSerializer<T>` (returned by `serializer<T>(options?)` and `createSerializer`): exposes `(input, overrideOptions?) => string`, `.stringify(input, overrideOptions?)`, `.safe(input, overrideOptions?)`, and `.safeSerialize(input, overrideOptions?)`.
+- `CompiledParser<T, Input = string>` (returned by `parser<T>(options?)` and `createParser`): extends `StandardSchemaV1<Input, T>` (`['~standard']`) and exposes `(input: Input, overrideOptions?) => T`, `.parse(input: Input, overrideOptions?)`, `.safe(input: unknown, overrideOptions?)`, and `.safeParse(input: unknown, overrideOptions?)`.
+- `CompiledSerializer<T>` (returned by `serializer<T>(options?)` and `createSerializer`): exposes `(input: T, overrideOptions?) => string`, `.stringify(input: T, overrideOptions?)`, `.safe(input: unknown, overrideOptions?)`, and `.safeSerialize(input: unknown, overrideOptions?)`.
 
 #### `type JsonSchemaTarget` / `interface JsonSchemaOptions`
 
@@ -689,6 +781,8 @@ Options accepted by `typecheckerVite`, `typecheckerRollup`, `typecheckerWebpack`
 | `include` | `RegExp \| ((id: string) => boolean)` | `/\.(?:ts\|tsx\|mts\|cts)$/` | File filter regex or predicate. |
 | `exclude` | `RegExp \| ((id: string) => boolean)` | `/(?:^\|[/\\])node_modules(?:[/\\]\|$)/` | File exclusion regex or predicate. |
 | `transpile` | `boolean` | `false` | When `true`, also transpiles TypeScript syntax to JavaScript after AOT macro expansion. |
+| `diagnostics` | `boolean` | `false` | Opt-in: emit compile-time static constraint diagnostics (`90001`/`90002`/`90003`) during bundler builds. |
+| `importSpecifiers` | `string[]` | `undefined` | Additional module specifiers (e.g. custom re-export wrappers) that trigger AOT macro transformation. |
 
 #### `type SafeParseResult<T>` / `type SafeSerializeResult`
 
@@ -731,6 +825,8 @@ Details of a validation check failure.
 - `path`: `string`
 - `value`: `any`
 - `error`: `string` (the constraint description or custom message)
+- `code?`: `string` — optional machine-readable error code (e.g. `'invalid_type'`, `'min_length'`, `'invalid_format'`)
+- `params?`: `Record<string, unknown>` — optional structured constraint parameters (e.g. `{ min: 8 }`, `{ format: 'email' }`, `{ expected: 'string' }`)
 - `issues?`: `IValidationError[]` — nested failures (used for unions: one summary error with per-arm details)
 
 #### `type WithModifiers<T, M>`
@@ -740,6 +836,24 @@ Applies constraint, format, or transformation tags to properties of type `T` usi
 - **Generics**:
   - `T`: The baseline type to wrap.
   - `M`: A key-value map where keys are dot-separated paths (e.g., `'profile.email'`) and values are tags.
+
+#### `type ResolveDefaults<T>` / `type ParseOutput<T>` / `type SerializeInput<T>`
+
+Directional utility types automatically applied to AOT macro inputs and outputs:
+
+- `ResolveDefaults<T>`: Recursively removes the optional (`?`) modifier from properties decorated with `tag.Default<V>`.
+- `ParseOutput<T>`: Output type of `parse<T>()`, `parser<T>()`, and `safeParse<T>()`. Applies `ResolveDefaults<T>` while omitting `tag.ReadOnly` properties that do not carry a `tag.Default<V>`.
+- `SerializeInput<T>`: Input type accepted by `stringify<T>()`, `serializer<T>()`, and `safeSerialize<T>()`. Recursively makes `tag.WriteOnly` and `tag.Secret` properties optional so objects loaded without write-only fields serialize cleanly.
+
+#### `type Tag<T, C extends string, V = true, Msg extends string = string>`
+
+Universal constraint tag utility used to build custom phantom constraint tags on type `T`. Attaches optional `__${C}` (value type `V`) and `__${C}_message` (message type `Msg`) metadata properties that the AOT transformer peels at compile time.
+
+```typescript
+import type { Tag } from '@webergency-utils/typechecker';
+
+type Age = Tag<number, 'minimum', 18, 'Must be at least 18'>;
+```
 
 ---
 
@@ -882,7 +996,8 @@ Standard formats for string primitives.
 - `format.IRI`: Absolute IRI (Unicode URI).
 - `format.IriReference`: Absolute IRI or relative reference.
 - `format.UriTemplate`: RFC 6570 URI template.
-- Unknown `Format<'...'>` strings fail validation at runtime.
+- `'json-pointer'` / `'relative-json-pointer'`: Built-in JSON Schema 2020-12 JSON Pointer (RFC 6901) and Relative JSON Pointer string formats (via `Format<'json-pointer'>` / `Format<'relative-json-pointer'>` or JSON Schema `format`).
+- Unknown `Format<'...'>` strings fail validation at runtime unless registered with `registerFormat(name, check)`.
 
 Object and record shapes accept **record-like** values (plain objects, null-prototype objects, `process.env`, class instances used as bags). Exotics (`Date`, `Map`, `Set`, arrays, typed arrays, `Buffer`, …) are rejected unless the type is a dedicated instance type. A real `class` used as a type is checked with `instanceof` (nominal); interfaces and type literals stay structural.
 
@@ -906,7 +1021,7 @@ Sanitizes and converts input values during validation.
 - `tag.ReadOnly`: Marks a server-owned / computed property (e.g. `id`, `createdAt`, `role`; JSDoc `@readonly` / `@readOnly`). Rejected on external input in `strict` mode (`ReadOnly<key>`), stripped/ignored in `strip`/`relaxed` mode, omitted from `ParseOutput<T>` unless paired with `tag.Default`, validated normally for in-memory `validate`/`is`/`assert` (`from === undefined`), and emitted as `readOnly: true` in `jsonSchema<T>()`.
 - `tag.WriteOnly`: Marks an input-only property (e.g. `password`, `confirmPassword`; JSDoc `@writeonly` / `@writeOnly`). Accepted and validated during `parse` / `validate`, optional in `SerializeInput<T>`, **never** emitted by `stringify<T>()` / `serializer<T>()` (JSON or query), and emitted as `writeOnly: true` in `jsonSchema<T>()`.
 - `tag.Secret`: Combines `tag.WriteOnly` serialization omission with error redaction (JSDoc `@secret`): masks `err.value = '[REDACTED]'` and scrubs raw/trimmed secret substrings from `ParseError` and `IValidationError` messages (including nested union `issues`), and emits `writeOnly: true` + `'x-secret': true` in `jsonSchema<T>()`.
-- `tag<'html'>` / `tag<'html' | 'basic'>` (and `tag<'html'> & tag<'basic'>`): named metadata on an optional `__tags` bag. Peeled at compile time; no handler class or global registry. Runtime behaviour is the `transform` option (`ctx.tags`, sorted). `jsonSchema<T>()` emits `x-tags`. `__tags` is reserved like `__default`.
+- `tag<'html'>` / `tag<'html' | 'basic'>` / `tag.Tag<Names>` (and `tag<'html'> & tag<'basic'>`): named metadata on an optional `__tags` bag (`tag.Tag<Names>` is an explicit namespace alias of `tag<Names>`). Peeled at compile time; no handler class or global registry. Runtime behaviour is the `transform` option (`ctx.tags`, sorted). `jsonSchema<T>()` emits `x-tags`. `__tags` is reserved like `__default`.
 
 ```typescript
 import { parse, tag } from '@webergency-utils/typechecker';
@@ -960,7 +1075,7 @@ interface CreateProductInput {
 
 ## Troubleshooting
 
-### `validate`, `is`, `assert`, `validator`, `parse`, `parser`, `safeParse`, `stringify`, or `safeSerialize` throw “transformer was not applied”
+### `validate`, `is`, `assert`, `assertGuard`, `validator`, `jsonSchema`, `standardSchema`, `parse`, `parser`, `safeParse`, `serializer`, `stringify`, `safeSerialize`, `clone`, `cloner`, `prune`, `pruner`, `random`, or `randomGenerator` throw “transformer was not applied”
 - **Cause**: The compiler transformer did not rewrite the call at build time. Untransformed stubs always throw.
 - **Diagnostics Check**: Inspect your built `.js` output. If it still contains `validate(...)` / `is(...)` / `assert(...)` as package imports rather than `__tcRuntime.validate(...)` (etc.), the transformer did not run.
 - **Fix**:

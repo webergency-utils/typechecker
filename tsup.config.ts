@@ -45,7 +45,7 @@ export default defineConfig({
     format    : [ 'cjs', 'esm' ],
     dts       : true,
     minify    : false,
-    sourcemap : false,
+    sourcemap : true,
     clean     : true,
     shims     : true,
     splitting : false,
@@ -85,6 +85,7 @@ export default defineConfig({
         const patch = '\nif (typeof module !== "undefined" && module.exports && typeof module.exports.default === "function") { module.exports = Object.assign(module.exports.default, module.exports); }\n';
 
         for( const relPath of [
+            'dist/transformer.cjs',
             'dist/plugin.cjs',
             'dist/unplugin.cjs',
             'dist/rollup.cjs',
@@ -101,7 +102,11 @@ export default defineConfig({
 
                 if( !content.includes( 'Object.assign(module.exports.default' ))
                 {
-                    fs.writeFileSync( cjsFile, content + patch, 'utf8' );
+                    const smMatch = content.match( /\r?\n\/\/# sourceMappingURL=[^\r\n]*\s*$/ );
+                    const updated = smMatch
+                        ? content.slice( 0, smMatch.index ) + patch + smMatch[0].trimStart()
+                        : content + patch;
+                    fs.writeFileSync( cjsFile, updated, 'utf8' );
                 }
             }
         }

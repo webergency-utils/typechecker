@@ -9,6 +9,7 @@ import
     assertValidMapKeyType,
     bigIntLiteralText,
     BUFFER_LIKE,
+    buildStringMappingRegex,
     buildTemplateLiteralRegex,
     buildWirePropertyMap,
     classifyNullableUnion,
@@ -17,6 +18,7 @@ import
     inspectTupleType,
     isNativeEnumType,
     peelTaggedIntersection,
+    regexNeedsUnicodeFlag,
     safePropAccess,
     stripUndefinedFromUnion,
     TemplateIndexInfo,
@@ -333,10 +335,13 @@ function buildJsonSerializer(
 
         if( flags & ts.TypeFlags.TemplateLiteral )
         {
-            const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType );
+            const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true );
             const expected = `Type<${checker.typeToString( type )}>`;
             const reVar = `__re_${hoisted.length}`;
-            hoisted.push( `const ${reVar} = __tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} );` );
+            const reExpr = regexNeedsUnicodeFlag( regexStr )
+                ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
+                : `__tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} )`;
+            hoisted.push( `const ${reVar} = ${reExpr};` );
 
             return bindTransformed( varName, pathLiteral, 'string', tags, v =>
                 `( typeof ${v} === "string" && ${reVar} && __tcRuntime.testRegex( ${reVar}, ${v} ) ? __tcRuntime.serializeString( ${v}, ${pathLiteral} ) : ( function(){ throw new __tcRuntime.SerializationError( ${pathLiteral}, ${JSON.stringify( expected )} ); })() )`
@@ -345,12 +350,41 @@ function buildJsonSerializer(
 
         if( flags & ts.TypeFlags.StringMapping )
         {
-            const mappingName = typeSymbolName( type );
+            const smType = type as ts.StringMappingType;
+            const mappingName = typeSymbolName( smType );
+            const inner = smType.type;
+            const innerFlags = inner && typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
+            const innerMapping = ( innerFlags & ts.TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
             const expected = `Type<${checker.typeToString( type )}>`;
+            let reVar: string | undefined;
+
+            if( inner && !innerMapping && ( innerFlags & ts.TypeFlags.String ) === 0 )
+            {
+                const regexStr = buildStringMappingRegex( smType, true );
+                reVar = `__re_${hoisted.length}`;
+                const reExpr = regexNeedsUnicodeFlag( regexStr )
+                    ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
+                    : `__tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} )`;
+                hoisted.push( `const ${reVar} = ${reExpr};` );
+            }
 
             return bindTransformed( varName, pathLiteral, 'string', tags, v =>
-                `( ${buildStringMappingCondition( v, mappingName )} ? __tcRuntime.serializeString( ${v}, ${pathLiteral} ) : ( function(){ throw new __tcRuntime.SerializationError( ${pathLiteral}, ${JSON.stringify( expected )} ); })() )`
-            );
+            {
+                let cond = buildStringMappingCondition( v, mappingName );
+
+                if( mappingName === 'Capitalize' && innerMapping === 'Lowercase' )
+                {
+                    cond = `typeof ${v} === "string" && ( ${v}.length === 0 || ( ${v}.charAt( 0 ) === ${v}.charAt( 0 ).toUpperCase() && ${v}.slice( 1 ) === ${v}.slice( 1 ).toLowerCase() ) )`;
+                }
+                else if( mappingName === 'Uncapitalize' && innerMapping === 'Uppercase' )
+                {
+                    cond = `typeof ${v} === "string" && ( ${v}.length === 0 || ( ${v}.charAt( 0 ) === ${v}.charAt( 0 ).toLowerCase() && ${v}.slice( 1 ) === ${v}.slice( 1 ).toUpperCase() ) )`;
+                }
+
+                const fullCond = reVar ? `${cond} && ${reVar} && __tcRuntime.testRegex( ${reVar}, ${v} )` : cond;
+
+                return `( ${fullCond} ? __tcRuntime.serializeString( ${v}, ${pathLiteral} ) : ( function(){ throw new __tcRuntime.SerializationError( ${pathLiteral}, ${JSON.stringify( expected )} ); })() )`;
+            });
         }
 
         if( flags & ts.TypeFlags.String )
@@ -606,12 +640,33 @@ function buildJsonSerializer(
 
             if( tagged )
             {
-                const cases = tagged.arms.map( arm =>
-                    `case ${JSON.stringify( arm.tag )}: return ${buildJsonSerializer( arm.type, checker, ctx, pathExpr, varName, visited, hoisted, depth + 1, recDefs )};`
-                ).join( ' ' );
+                const tagsByArmType = new Map<ts.Type, ( string | number | boolean )[]>();
+
+                for( const arm of tagged.arms )
+                {
+                    let list = tagsByArmType.get( arm.type );
+
+                    if( !list )
+                    {
+                        list = [];
+                        tagsByArmType.set( arm.type, list );
+                    }
+
+                    list.push( arm.tag );
+                }
+
+                const cases = [ ...tagsByArmType.entries() ].map(([ armType, tags ]) =>
+                {
+                    const labels = tags.map( t => `case ${JSON.stringify( t )}:` ).join( ' ' );
+
+                    return `${labels} return ${buildJsonSerializer( armType, checker, ctx, pathExpr, 'val', visited, hoisted, depth + 1, recDefs )};`;
+                }).join( ' ' );
+                const nullGuard = tagged.hasNull && tagged.hasUndefined
+                    ? 'if( val === null || val === undefined ){ return \'null\'; } '
+                    : ( tagged.hasNull ? 'if( val === null ){ return \'null\'; } ' : ( tagged.hasUndefined ? 'if( val === undefined ){ return \'null\'; } ' : '' ));
                 const discExpr = `( val && typeof val === "object" && Object.hasOwn( val, ${JSON.stringify( tagged.key )} ) ? val[${JSON.stringify( tagged.key )}] : undefined )`;
 
-                return `( function( val ){ switch( ${discExpr} ){ ${cases} default: throw new __tcRuntime.SerializationError( ${pathLiteral}, ${JSON.stringify( label )} ); } })( ${varName} )`;
+                return `( function( val ){ ${nullGuard}switch( ${discExpr} ){ ${cases} default: throw new __tcRuntime.SerializationError( ${pathLiteral}, ${JSON.stringify( label )} ); } })( ${varName} )`;
             }
 
             const sortedTypes = unionResolution === 'declaration-order'
@@ -954,10 +1009,13 @@ function buildQuerySerializer(
 
         if( flags & ts.TypeFlags.TemplateLiteral )
         {
-            const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType );
+            const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true );
             const expected = `Type<${checker.typeToString( type )}>`;
             const reVar = `__re_${hoisted.length}`;
-            hoisted.push( `const ${reVar} = __tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} );` );
+            const reExpr = regexNeedsUnicodeFlag( regexStr )
+                ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
+                : `__tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} )`;
+            hoisted.push( `const ${reVar} = ${reExpr};` );
 
             return bindTransformedStmt( varName, prefixExpr, 'string', tags, v =>
                 `if( typeof ${v} !== "string" || !${reVar} || !__tcRuntime.testRegex( ${reVar}, ${v} ) ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, ${JSON.stringify( expected )} ); } params.push( encodeURIComponent( ${prefixExpr} ) + "=" + encodeURIComponent( ${v} ) );`
@@ -966,12 +1024,41 @@ function buildQuerySerializer(
 
         if( flags & ts.TypeFlags.StringMapping )
         {
-            const mappingName = typeSymbolName( type );
+            const smType = type as ts.StringMappingType;
+            const mappingName = typeSymbolName( smType );
+            const inner = smType.type;
+            const innerFlags = inner && typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
+            const innerMapping = ( innerFlags & ts.TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
             const expected = `Type<${checker.typeToString( type )}>`;
+            let reVar: string | undefined;
+
+            if( inner && !innerMapping && ( innerFlags & ts.TypeFlags.String ) === 0 )
+            {
+                const regexStr = buildStringMappingRegex( smType, true );
+                reVar = `__re_${hoisted.length}`;
+                const reExpr = regexNeedsUnicodeFlag( regexStr )
+                    ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
+                    : `__tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} )`;
+                hoisted.push( `const ${reVar} = ${reExpr};` );
+            }
 
             return bindTransformedStmt( varName, prefixExpr, 'string', tags, v =>
-                `if( !( ${buildStringMappingCondition( v, mappingName )} ) ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, ${JSON.stringify( expected )} ); } params.push( encodeURIComponent( ${prefixExpr} ) + "=" + encodeURIComponent( ${v} ) );`
-            );
+            {
+                let cond = buildStringMappingCondition( v, mappingName );
+
+                if( mappingName === 'Capitalize' && innerMapping === 'Lowercase' )
+                {
+                    cond = `typeof ${v} === "string" && ( ${v}.length === 0 || ( ${v}.charAt( 0 ) === ${v}.charAt( 0 ).toUpperCase() && ${v}.slice( 1 ) === ${v}.slice( 1 ).toLowerCase() ) )`;
+                }
+                else if( mappingName === 'Uncapitalize' && innerMapping === 'Uppercase' )
+                {
+                    cond = `typeof ${v} === "string" && ( ${v}.length === 0 || ( ${v}.charAt( 0 ) === ${v}.charAt( 0 ).toLowerCase() && ${v}.slice( 1 ) === ${v}.slice( 1 ).toUpperCase() ) )`;
+                }
+
+                const fullCond = reVar ? `${cond} && ${reVar} && __tcRuntime.testRegex( ${reVar}, ${v} )` : cond;
+
+                return `if( !( ${fullCond} ) ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, ${JSON.stringify( expected )} ); } params.push( encodeURIComponent( ${prefixExpr} ) + "=" + encodeURIComponent( ${v} ) );`;
+            });
         }
 
         if( flags & ts.TypeFlags.String )
@@ -1187,12 +1274,46 @@ function buildQuerySerializer(
 
             if( tagged )
             {
-                const cases = tagged.arms.map( arm =>
-                    `case ${JSON.stringify( arm.tag )}: { ${buildQuerySerializer( arm.type, checker, ctx, varName, prefixExpr, visited, hoisted, depth + 1, recDefs )} break; }`
-                ).join( ' ' );
-                const discExpr = `( ${varName} && typeof ${varName} === "object" && Object.hasOwn( ${varName}, ${JSON.stringify( tagged.key )} ) ? ${varName}[${JSON.stringify( tagged.key )}] : undefined )`;
+                const tagsByArmType = new Map<ts.Type, ( string | number | boolean )[]>();
 
-                return `switch( ${discExpr} ){ ${cases} default: throw new __tcRuntime.SerializationError( ${prefixExpr}, ${JSON.stringify( label )} ); }`;
+                for( const arm of tagged.arms )
+                {
+                    let list = tagsByArmType.get( arm.type );
+
+                    if( !list )
+                    {
+                        list = [];
+                        tagsByArmType.set( arm.type, list );
+                    }
+
+                    list.push( arm.tag );
+                }
+
+                const cases = [ ...tagsByArmType.entries() ].map(([ armType, tags ]) =>
+                {
+                    const labels = tags.map( t => `case ${JSON.stringify( t )}:` ).join( ' ' );
+
+                    return `${labels} { ${buildQuerySerializer( armType, checker, ctx, varName, prefixExpr, visited, hoisted, depth + 1, recDefs )} break; }`;
+                }).join( ' ' );
+                const discExpr = `( ${varName} && typeof ${varName} === "object" && Object.hasOwn( ${varName}, ${JSON.stringify( tagged.key )} ) ? ${varName}[${JSON.stringify( tagged.key )}] : undefined )`;
+                const switchStmt = `switch( ${discExpr} ){ ${cases} default: throw new __tcRuntime.SerializationError( ${prefixExpr}, ${JSON.stringify( label )} ); }`;
+
+                if( tagged.hasNull && tagged.hasUndefined )
+                {
+                    return `if( ${varName} === null ){ params.push( encodeURIComponent( ${prefixExpr} ) + "=" ); } else if( ${varName} !== undefined ){ ${switchStmt} }`;
+                }
+
+                if( tagged.hasNull )
+                {
+                    return `if( ${varName} === null ){ params.push( encodeURIComponent( ${prefixExpr} ) + "=" ); } else { ${switchStmt} }`;
+                }
+
+                if( tagged.hasUndefined )
+                {
+                    return `if( ${varName} !== undefined ){ ${switchStmt} }`;
+                }
+
+                return switchStmt;
             }
 
             const sortedTypes = unionResolution === 'declaration-order'

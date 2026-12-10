@@ -1,8 +1,10 @@
-import { validators, is, validate } from '../dist/runtime/validators.js';
-import { getOrCompileSchema } from '../dist/runtime/schema-compiler.js';
+import { validators, is, validate, extractFormDataObject, extractHeadersObject } from '../dist/runtime/validators.js';
+import { compileSchema, getOrCompileSchema } from '../dist/runtime/schema-compiler.js';
 import { parseUnion, expectNumber, expectObject, ParseError } from '../dist/runtime/parse-runtime.js';
 import { serializeUnion, checkPlainObject, SerializationError } from '../dist/runtime/serializer-runtime.js';
 import { convertPropertyCasing } from '../dist/runtime/casing.js';
+import { cloneAny } from '../dist/runtime/clone-runtime.js';
+import { createRng, randString, randArray } from '../dist/runtime/random-runtime.js';
 
 function objectSize( value )
 {
@@ -414,3 +416,167 @@ bench( '$dynamicRef recursive tree is() [15 nodes]', 5000, () =>
 {
     is( dynamicTreeSchema, treeSample );
 }, treeSample );
+
+// Format validation (`validators.format`: email, uuid, date-time)
+const emailSample = 'alice.smith+billing@sub.example.com';
+const uuidSample = '550e8400-e29b-41d4-a716-446655440000';
+const dateTimeSample = '2026-10-23T14:35:12.456Z';
+
+bench( 'validators.format [email]', 50000, () =>
+{
+    const ctx = { success : true, errors : [], mode : 'strict' };
+    validators.format( emailSample, 'email', ctx, 'email' );
+}, emailSample );
+
+bench( 'validators.format [uuid]', 50000, () =>
+{
+    const ctx = { success : true, errors : [], mode : 'strict' };
+    validators.format( uuidSample, 'id', ctx, 'uuid' );
+}, uuidSample );
+
+bench( 'validators.format [date-time]', 50000, () =>
+{
+    const ctx = { success : true, errors : [], mode : 'strict' };
+    validators.format( dateTimeSample, 'createdAt', ctx, 'date-time' );
+}, dateTimeSample );
+
+// Deep cloning (`cloneAny`)
+const cloneSample = {
+    id        : 42,
+    name      : 'Alice',
+    createdAt : new Date( '2026-10-23T14:35:12.000Z' ),
+    tags      : ['admin', 'billing', 'eu-west'],
+    profile   : {
+        email   : emailSample,
+        address : { city : 'Prague', zip : '11000' }
+    },
+    items : Array.from({ length : 10 }, ( _, i ) => ({ sku : `SKU-${i}`, qty : i + 1 }))
+};
+
+bench( 'cloneAny nested payload', 10000, () =>
+{
+    cloneAny( cloneSample );
+}, cloneSample );
+
+// Arbitrary generation (`randString` / `randArray`)
+const rng = createRng( 2026 );
+
+bench( 'randString [length 8..24]', 20000, () =>
+{
+    randString( rng, { minLength : 8, maxLength : 24 });
+});
+
+bench( 'randString [format: email]', 20000, () =>
+{
+    randString( rng, { format : 'email' });
+});
+
+bench( 'randArray [10 unique strings]', 5000, () =>
+{
+    randArray( rng, r => randString( r, { minLength : 4, maxLength : 12 }), { minItems : 10, maxItems : 10, unique : true });
+});
+
+// Nested casing conversion (`convertPropertyCasing`)
+const nestedCamelPayload = {
+    orderId         : 'ord_991',
+    billingCustomer : {
+        firstName       : 'Alice',
+        lastName        : 'Smith',
+        isEmailVerified : true
+    },
+    lineItems : Array.from({ length : 8 }, ( _, i ) => ({
+        productId : `prod_${i}`,
+        unitPrice : 1999 + i
+    }))
+};
+
+bench( 'convertPropertyCasing nested [camel -> snake]', 10000, () =>
+{
+    convertPropertyCasing( nestedCamelPayload, 'snake_case' );
+}, nestedCamelPayload );
+
+// FormData & Headers extraction (`extractFormDataObject` / `extractHeadersObject`)
+const formDataSample = new FormData();
+formDataSample.append( 'user[name]', 'Alice' );
+formDataSample.append( 'user[email]', emailSample );
+formDataSample.append( 'tags[0]', 'alpha' );
+formDataSample.append( 'tags[1]', 'beta' );
+formDataSample.append( 'active', 'on' );
+
+bench( 'extractFormDataObject [nested bracket keys]', 20000, () =>
+{
+    extractFormDataObject( formDataSample );
+});
+
+const headersSample = new Headers({
+    'content-type'    : 'application/json; charset=utf-8',
+    'x-request-id'    : uuidSample,
+    'accept-language' : 'en-US, en;q=0.9',
+    'cache-control'   : 'no-cache',
+    'x-forwarded-for' : '203.0.113.195, 70.41.3.18'
+});
+
+bench( 'extractHeadersObject [5 headers]', 20000, () =>
+{
+    extractHeadersObject( headersSample );
+});
+
+// Runtime JSON Schema compilation & validation (`compileSchema` with `$ref` + OpenAPI `discriminator`)
+const refDiscriminatorSchema = {
+    $defs : {
+        CardPayment : {
+            type                 : 'object',
+            properties           : {
+                kind     : { const : 'card' },
+                last4    : { type : 'string', minLength : 4, maxLength : 4 },
+                expMonth : { type : 'integer', minimum : 1, maximum : 12 }
+            },
+            required             : ['kind', 'last4', 'expMonth'],
+            additionalProperties : false
+        },
+        BankPayment : {
+            type                 : 'object',
+            properties           : {
+                kind : { const : 'bank' },
+                iban : { type : 'string', minLength : 15 }
+            },
+            required             : ['kind', 'iban'],
+            additionalProperties : false
+        },
+        WalletPayment : {
+            type                 : 'object',
+            properties           : {
+                kind     : { const : 'wallet' },
+                provider : { type : 'string' },
+                handle   : { type : 'string' }
+            },
+            required             : ['kind', 'provider', 'handle'],
+            additionalProperties : false
+        }
+    },
+    oneOf : [
+        { $ref : '#/$defs/CardPayment' },
+        { $ref : '#/$defs/BankPayment' },
+        { $ref : '#/$defs/WalletPayment' }
+    ],
+    discriminator : {
+        propertyName : 'kind',
+        mapping      : {
+            card   : '#/$defs/CardPayment',
+            bank   : '#/$defs/BankPayment',
+            wallet : '#/$defs/WalletPayment'
+        }
+    }
+};
+const compiledDiscriminatorValidator = compileSchema( refDiscriminatorSchema );
+const discriminatorSample = { kind : 'wallet', provider : 'apple-pay', handle : 'alice@example.com' };
+
+bench( 'compileSchema [$ref + OpenAPI discriminator]', 5000, () =>
+{
+    compileSchema( refDiscriminatorSchema );
+});
+
+bench( 'compiled $ref + OpenAPI discriminator is()', 20000, () =>
+{
+    is( compiledDiscriminatorValidator, discriminatorSample );
+}, discriminatorSample );

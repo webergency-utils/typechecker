@@ -26,6 +26,10 @@ export interface IValidationError {
     path    : string
     value   : any
     error   : string
+    /** Machine-readable validation error code (e.g. `'invalid_type'`, `'min_length'`). */
+    code?   : string
+    /** Structured parameters associated with `code` (e.g. `{ min: 8 }`, `{ expected: 'string' }`). */
+    params? : Record<string, unknown>
     /** Nested failures (e.g. per-arm errors for a failed union). */
     issues? : IValidationError[]
 }
@@ -90,6 +94,10 @@ export interface ValidationContext {
     unionResolution? : UnionResolution
     /** Nesting depth inside `validators.secret` so `{value}` placeholders redact immediately. */
     secretDepth?     : number
+    /** Active container recursion depth for stack-overflow protection. */
+    depth?           : number
+    /** Active container recursion stack for circular-reference detection. */
+    visiting?        : WeakSet<object>
 }
 
 /** Evaluated properties / items collected for `unevaluatedProperties` / `unevaluatedItems`. */
@@ -314,14 +322,183 @@ export function splitStringToSet( v: any, delim: string ): any
     return new Set( v === '' && delim !== '' ? [] : v.split( delim ));
 }
 
+const BARE_ERROR_CODES: Record<string, string> =
+{
+    Integer                 : 'integer',
+    SafeInteger             : 'safe_integer',
+    Positive                : 'positive',
+    NonNegative             : 'non_negative',
+    Negative                : 'negative',
+    Finite                  : 'finite',
+    UnsafePattern           : 'unsafe_pattern',
+    UniqueItems             : 'unique_items',
+    PropertyNames           : 'property_names',
+    Custom                  : 'custom',
+    AsyncCustomNotSupported : 'async_custom_not_supported',
+    CircularReference       : 'circular_reference',
+    MaxDepthExceeded        : 'max_depth_exceeded',
+    RootNotRewritable       : 'root_not_rewritable',
+    ContentEncoding         : 'content_encoding',
+    ContentMediaType        : 'content_media_type'
+};
+
+type ParamErrorSpec = readonly [ code : string, paramKey : string, numeric : boolean ];
+
+const PARAM_ERROR_SPECS: Record<string, ParamErrorSpec> =
+{
+    Type                    : [ 'invalid_type', 'expected', false ],
+    Literal                 : [ 'invalid_literal', 'expected', false ],
+    Const                   : [ 'invalid_const', 'expected', false ],
+    MinLength               : [ 'min_length', 'min', true ],
+    MaxLength               : [ 'max_length', 'max', true ],
+    Minimum                 : [ 'minimum', 'min', true ],
+    Maximum                 : [ 'maximum', 'max', true ],
+    ExclusiveMinimum        : [ 'exclusive_minimum', 'min', true ],
+    ExclusiveMaximum        : [ 'exclusive_maximum', 'max', true ],
+    MultipleOf              : [ 'multiple_of', 'multipleOf', true ],
+    MinDate                 : [ 'min_date', 'min', false ],
+    MaxDate                 : [ 'max_date', 'max', false ],
+    Pattern                 : [ 'invalid_pattern', 'pattern', false ],
+    Format                  : [ 'invalid_format', 'format', false ],
+    MinItems                : [ 'min_items', 'min', true ],
+    MaxItems                : [ 'max_items', 'max', true ],
+    MinProperties           : [ 'min_properties', 'min', true ],
+    MaxProperties           : [ 'max_properties', 'max', true ],
+    Tuple                   : [ 'invalid_tuple', 'length', true ],
+    Required                : [ 'required', 'property', false ],
+    ReadOnly                : [ 'read_only', 'property', false ],
+    PropertyNotAllowed      : [ 'property_not_allowed', 'property', false ],
+    Requires                : [ 'requires', 'dependency', false ],
+    Custom                  : [ 'custom', 'name', false ],
+    AsyncCustomNotSupported : [ 'async_custom_not_supported', 'name', false ],
+    UnevaluatedProperty     : [ 'unevaluated_property', 'property', false ],
+    UnevaluatedItem         : [ 'unevaluated_item', 'index', true ],
+    AdditionalItem          : [ 'additional_item', 'index', true ],
+    MaxDepth                : [ 'max_depth', 'max', true ],
+    Discriminator           : [ 'invalid_discriminator', 'property', false ],
+    Schema                  : [ 'invalid_schema', 'rule', false ]
+};
+
+function parseNumericParam( raw: string ): number | string
+{
+    const num = Number( raw );
+
+    return Number.isNaN( num ) ? raw : num;
+}
+
+function parseErrorDescriptor( expected: string ): { code : string, params? : Record<string, unknown> }
+{
+    if( Object.hasOwn( BARE_ERROR_CODES, expected ))
+    {
+        return { code : BARE_ERROR_CODES[expected] };
+    }
+
+    if( expected.endsWith( '>' ))
+    {
+        const lt = expected.indexOf( '<' );
+
+        if( lt > 0 )
+        {
+            const tag = expected.slice( 0, lt );
+            const arg = expected.slice( lt + 1, -1 );
+
+            if( tag === 'Contains' )
+            {
+                if( arg.startsWith( 'min:' ))
+                {
+                    return { code : 'contains_min', params : { min : parseNumericParam( arg.slice( 4 )) } };
+                }
+
+                if( arg.startsWith( 'max:' ))
+                {
+                    return { code : 'contains_max', params : { max : parseNumericParam( arg.slice( 4 )) } };
+                }
+            }
+
+            if( Object.hasOwn( PARAM_ERROR_SPECS, tag ))
+            {
+                const [ code, paramKey, numeric ] = PARAM_ERROR_SPECS[tag];
+
+                return { code, params : { [paramKey] : numeric ? parseNumericParam( arg ) : arg } };
+            }
+        }
+    }
+
+    return { code : 'custom' };
+}
+
+function attachErrorMeta( entry: IValidationError, expected: string ): IValidationError
+{
+    const { code, params } = parseErrorDescriptor( expected );
+
+    Object.defineProperty( entry, 'code', {
+        value        : code,
+        enumerable   : false,
+        writable     : true,
+        configurable : true
+    });
+
+    if( params !== undefined )
+    {
+        Object.defineProperty( entry, 'params', {
+            value        : params,
+            enumerable   : false,
+            writable     : true,
+            configurable : true
+        });
+    }
+
+    return entry;
+}
+
 export const report = ( ctx: ValidationContext, path: string, expected: string, value: any, message?: string ) => 
 {
     ctx.success = false;
     const resolved = message !== undefined
         ? formatConstraintMessage( message, path, value, ( ctx.secretDepth ?? 0 ) > 0 )
         : expected;
-    ctx.errors.push({ path, value, error : resolved });
+    ctx.errors.push( attachErrorMeta({ path, value, error : resolved }, expected ));
 };
+
+const MAX_VALIDATION_DEPTH = 128;
+
+function enterContainer( v: object, path: string, ctx: ValidationContext ): boolean
+{
+    const depth = ( ctx.depth ?? 0 ) + 1;
+
+    if( depth > MAX_VALIDATION_DEPTH )
+    {
+        report( ctx, path, 'MaxDepthExceeded', v );
+
+        return false;
+    }
+
+    let visiting = ctx.visiting;
+
+    if( !visiting )
+    {
+        visiting = new WeakSet<object>();
+        ctx.visiting = visiting;
+    }
+
+    if( visiting.has( v ))
+    {
+        report( ctx, path, 'CircularReference', v );
+
+        return false;
+    }
+
+    visiting.add( v );
+    ctx.depth = depth;
+
+    return true;
+}
+
+function exitContainer( v: object, ctx: ValidationContext ): void
+{
+    ctx.visiting!.delete( v );
+    ctx.depth = ctx.depth! - 1;
+}
 
 /**
  * A value that object/record validators can treat as a property bag: anything we can read string
@@ -338,9 +515,9 @@ export function isPlainObject( v: any ): boolean
         v instanceof RegExp ||
         v instanceof Map ||
         v instanceof Set ||
-        v instanceof Blob ||
-        v instanceof FormData ||
-        v instanceof Headers
+        ( typeof Blob !== 'undefined' && v instanceof Blob ) ||
+        ( typeof FormData !== 'undefined' && v instanceof FormData ) ||
+        ( typeof Headers !== 'undefined' && v instanceof Headers )
     )
     {
         return false;
@@ -348,7 +525,10 @@ export function isPlainObject( v: any ): boolean
 
     if( typeof Buffer !== 'undefined' && typeof Buffer.isBuffer === 'function' && Buffer.isBuffer( v )) { return false }
 
-    if( ArrayBuffer.isView( v ) || v instanceof ArrayBuffer ) { return false }
+    if( ArrayBuffer.isView( v ) || v instanceof ArrayBuffer || ( typeof SharedArrayBuffer !== 'undefined' && v instanceof SharedArrayBuffer ))
+    {
+        return false;
+    }
 
     return true;
 }
@@ -404,49 +584,144 @@ function keySetHas( keys: string[] | Set<string>, key: string ): boolean
     return keys instanceof Set ? keys.has( key ) : keys.includes( key );
 }
 
-export function commitContainer( target: any, source: any ): boolean
+export function commitContainer(
+    target        : any,
+    source        : any,
+    seen?         : WeakSet<object>,
+    deleteMissing : boolean = true
+): boolean
 {
     if( target === source ){ return true }
 
+    if( target === null || source === null || typeof target !== 'object' || typeof source !== 'object' )
+    {
+        return false;
+    }
+
+    const active = seen ?? new WeakSet<object>();
+
+    if( active.has( target )){ return true }
+
+    active.add( target );
+
     if( Array.isArray( target ) && Array.isArray( source ))
     {
-        target.length = source.length;
+        if( target.length !== source.length ){ target.length = source.length }
 
-        for( let i = 0; i < source.length; i++ ){ target[i] = source[i] }
+        for( let i = 0; i < source.length; i++ )
+        {
+            if( Object.is( target[i], source[i])){ continue }
+
+            if( !commitContainer( target[i], source[i], active, deleteMissing ))
+            {
+                target[i] = source[i];
+            }
+        }
 
         return true;
     }
 
     if( target instanceof Set && source instanceof Set )
     {
-        target.clear();
+        let identical = target.size === source.size;
 
-        for( const value of source ){ target.add( value ) }
+        if( identical )
+        {
+            const targetIter = target.values();
+            const sourceIter = source.values();
+
+            for( let i = 0; i < source.size; i++ )
+            {
+                const tv = targetIter.next().value;
+                const sv = sourceIter.next().value;
+
+                if( Object.is( tv, sv )){ continue }
+
+                if( !commitContainer( tv, sv, active, deleteMissing ))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+        }
+
+        if( !identical )
+        {
+            target.clear();
+
+            for( const value of source ){ target.add( value ) }
+        }
 
         return true;
     }
 
     if( target instanceof Map && source instanceof Map )
     {
-        target.clear();
+        let identical = target.size === source.size;
 
-        for( const [ key, value ] of source ){ target.set( key, value ) }
+        if( identical )
+        {
+            const targetIter = target.entries();
+            const sourceIter = source.entries();
+
+            for( let i = 0; i < source.size; i++ )
+            {
+                const [ tk, tv ] = targetIter.next().value!;
+                const [ sk, sv ] = sourceIter.next().value!;
+
+                if( !Object.is( tk, sk ))
+                {
+                    identical = false;
+                    break;
+                }
+
+                if( Object.is( tv, sv )){ continue }
+
+                if( !commitContainer( tv, sv, active, deleteMissing ))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+        }
+
+        if( !identical )
+        {
+            target.clear();
+
+            for( const [ key, value ] of source ){ target.set( key, value ) }
+        }
 
         return true;
     }
 
     if( isPlainObject( target ) && isPlainObject( source ))
     {
-        for( const key of Object.keys( target ))
+        if( deleteMissing )
         {
-            if( !Object.hasOwn( source, key )){ delete target[key] }
+            for( const key of Object.keys( target ))
+            {
+                if( !Object.hasOwn( source, key ))
+                {
+                    if( target[key] === undefined && Object.isFrozen( target )){ continue }
+
+                    delete target[key];
+                }
+            }
         }
 
         for( const key of Object.keys( source ))
         {
-            if( !Object.hasOwn( target, key ) || target[key] !== source[key])
+            if( !Object.hasOwn( target, key ))
             {
                 setOwnProperty( target, key, source[key]);
+            }
+            else if( !Object.is( target[key], source[key]))
+            {
+                if( !commitContainer( target[key], source[key], active, deleteMissing ))
+                {
+                    setOwnProperty( target, key, source[key]);
+                }
             }
         }
 
@@ -544,8 +819,31 @@ function isUnsafeBracketKey( key: string | number ): boolean
     return key === '__proto__' || key === 'prototype' || key === 'constructor';
 }
 
+const maxBracketIndexCache = new WeakMap<object, number>();
+
+function recordNumericBracketKey( target: any, key: string | number ): void
+{
+    if( typeof key !== 'number' || !Number.isInteger( key ) || key < 0 || key > MAX_BRACKET_ARRAY_INDEX )
+    {
+        return;
+    }
+
+    if( !target || typeof target !== 'object' || Array.isArray( target )){ return }
+
+    const prev = maxBracketIndexCache.get( target );
+
+    if( prev === undefined || key > prev )
+    {
+        maxBracketIndexCache.set( target, key );
+    }
+}
+
 function maxNumericBracketKey( target: any ): number
 {
+    const cached = maxBracketIndexCache.get( target );
+
+    if( cached !== undefined ){ return cached }
+
     let max = -1;
 
     for( const k of Object.keys( target ))
@@ -555,6 +853,8 @@ function maxNumericBracketKey( target: any ): number
             max = Math.max( max, parseInt( k, 10 ));
         }
     }
+
+    maxBracketIndexCache.set( target, max );
 
     return max;
 }
@@ -578,7 +878,12 @@ export function assignBracketPair( query: Record<string | number, any>, key: str
         {
             k = Array.isArray( obj ) ? obj.length - 1 : maxNumericBracketKey( obj );
 
-            if( k === -1 || i === keys.length - 1 || Object.prototype.hasOwnProperty.call( obj[k] || Object.create( null ), keys[i + 1]))
+            if(
+                k === -1 ||
+                i === keys.length - 1 ||
+                ( !isPlainObject( obj[k]) && !Array.isArray( obj[k])) ||
+                Object.prototype.hasOwnProperty.call( obj[k], keys[i + 1])
+            )
             {
                 k += 1;
             }
@@ -586,12 +891,14 @@ export function assignBracketPair( query: Record<string | number, any>, key: str
 
         if( typeof k === 'string' && Array.isArray( obj ))
         {
+            const arrLen = obj.length;
             obj = obj.reduce(( o: any, v: any, idx: number ) =>
             {
                 setOwnProperty( o, idx, v );
 
                 return o;
             }, Object.create( null ));
+            maxBracketIndexCache.set( obj, arrLen - 1 );
             setOwnProperty( parent, parentKey!, obj );
         }
 
@@ -599,7 +906,9 @@ export function assignBracketPair( query: Record<string | number, any>, key: str
         {
             if( !isPlainObject( obj[k]) && !Array.isArray( obj[k]))
             {
-                setOwnProperty( obj, k, ( keys[i + 1] === '' || isBracketArrayIndex( keys[i + 1])) ? [] : Object.create( null ));
+                const nextContainer = ( keys[i + 1] === '' || isBracketArrayIndex( keys[i + 1])) ? [] : Object.create( null );
+                setOwnProperty( obj, k, nextContainer );
+                recordNumericBracketKey( obj, k );
             }
 
             if( isUnsafeBracketKey( keys[i + 1])){ return }
@@ -621,15 +930,18 @@ export function assignBracketPair( query: Record<string | number, any>, key: str
                     const nested = obj[k];
                     const nextIndex = maxNumericBracketKey( nested ) + 1;
                     setOwnProperty( nested, nextIndex, value );
+                    recordNumericBracketKey( nested, nextIndex );
                 }
                 else
                 {
                     setOwnProperty( obj, k, [ obj[k], value ]);
+                    recordNumericBracketKey( obj, k );
                 }
             }
             else
             {
                 setOwnProperty( obj, k, value );
+                recordNumericBracketKey( obj, k );
             }
         }
     }
@@ -709,9 +1021,12 @@ export function extractHeadersObject( input: any ): Record<string, any> | undefi
     if( Array.isArray( input ))
     {
         const out: Record<string, any> = Object.create( null );
+        let count = 0;
 
         for( const item of input )
         {
+            if( ++count > MAX_BRACKET_KEYS ){ break }
+
             if( !Array.isArray( item ) || item.length !== 2 || typeof item[0] !== 'string' )
             {
                 return undefined;
@@ -726,7 +1041,7 @@ export function extractHeadersObject( input: any ): Record<string, any> | undefi
     }
 
     if(
-        input instanceof Headers ||
+        ( typeof Headers !== 'undefined' && input instanceof Headers ) ||
         (
             typeof input.entries === 'function' &&
             typeof input.getAll !== 'function' &&
@@ -738,9 +1053,12 @@ export function extractHeadersObject( input: any ): Record<string, any> | undefi
     {
         const out: Record<string, any> = Object.create( null );
         const setCookies = typeof input.getSetCookie === 'function' ? input.getSetCookie() : [];
+        let count = 0;
 
         for( const [ key, val ] of input.entries())
         {
+            if( ++count > MAX_BRACKET_KEYS ){ break }
+
             if( typeof key !== 'string' ){ return undefined }
 
             if( setCookies.length > 0 && key.toLowerCase() === 'set-cookie' ){ continue }
@@ -750,6 +1068,8 @@ export function extractHeadersObject( input: any ): Record<string, any> | undefi
 
         for( const cookie of setCookies )
         {
+            if( ++count > MAX_BRACKET_KEYS ){ break }
+
             appendHeaderEntry( out, 'set-cookie', cookie );
         }
 
@@ -761,9 +1081,12 @@ export function extractHeadersObject( input: any ): Record<string, any> | undefi
     if( isPlainObject( input ))
     {
         const out: Record<string, any> = Object.create( null );
+        let count = 0;
 
         for( const key of Object.keys( input ))
         {
+            if( ++count > MAX_BRACKET_KEYS ){ break }
+
             appendHeaderEntry( out, key, input[key]);
         }
 
@@ -813,14 +1136,91 @@ function resolveObjectPropEntry( v: any, key: string, fromHeaders: boolean ): [ 
     return [ hasKey, hasKey ? v[key] : undefined, key ];
 }
 
+const BUILTIN_ERROR_CODE_RE = /^(?:Type|Literal|MinLength|MaxLength|Minimum|Maximum|ExclusiveMinimum|ExclusiveMaximum|MultipleOf|MinDate|MaxDate|Pattern|Format|MinItems|MaxItems|MinProperties|MaxProperties|Contains|Required|ReadOnly|PropertyNotAllowed|Tuple|Requires|Custom|AsyncCustomNotSupported)<[^>]*>$|^(?:Integer|SafeInteger|Positive|NonNegative|Negative|Finite|UnsafePattern|PropertyNames|UniqueItems|Custom|AsyncCustomNotSupported|CircularReference|MaxDepthExceeded|RootNotRewritable)$/;
+
+function isWordCharCode( code: number ): boolean
+{
+    return ( code >= 48 && code <= 57 ) ||
+        ( code >= 65 && code <= 90 ) ||
+        ( code >= 97 && code <= 122 ) ||
+        code === 95;
+}
+
+function replaceSecretToken( text: string, needle: string ): string
+{
+    if( needle.length === 0 || !text.includes( needle )){ return text }
+
+    if( needle.length >= 4 )
+    {
+        return text.split( needle ).join( '[REDACTED]' );
+    }
+
+    const startWord = isWordCharCode( needle.charCodeAt( 0 ));
+    const endWord = isWordCharCode( needle.charCodeAt( needle.length - 1 ));
+    let out = '';
+    let pos = 0;
+
+    while( pos < text.length )
+    {
+        const idx = text.indexOf( needle, pos );
+
+        if( idx === -1 )
+        {
+            out += text.slice( pos );
+            break;
+        }
+
+        const beforeOk = !startWord || idx === 0 || !isWordCharCode( text.charCodeAt( idx - 1 ));
+        const afterIdx = idx + needle.length;
+        const afterOk = !endWord || afterIdx >= text.length || !isWordCharCode( text.charCodeAt( afterIdx ));
+
+        if( beforeOk && afterOk )
+        {
+            out += text.slice( pos, idx ) + '[REDACTED]';
+        }
+        else
+        {
+            out += text.slice( pos, afterIdx );
+        }
+
+        pos = afterIdx;
+    }
+
+    return out;
+}
+
+export function redactSecretText( text: string, rawSecret: any ): string
+{
+    if( BUILTIN_ERROR_CODE_RE.test( text )){ return text }
+
+    if( typeof rawSecret === 'string' )
+    {
+        const trimmed = rawSecret.trim();
+
+        if( trimmed.length === 0 ){ return text }
+
+        let out = replaceSecretToken( text, rawSecret );
+
+        if( trimmed !== rawSecret )
+        {
+            out = replaceSecretToken( out, trimmed );
+        }
+
+        return out;
+    }
+
+    if( typeof rawSecret === 'number' || typeof rawSecret === 'bigint' )
+    {
+        return replaceSecretToken( text, String( rawSecret ));
+    }
+
+    return text;
+}
+
 function redactErrorEntry( err: IValidationError, rawSecret: any ): void
 {
     err.value = '[REDACTED]';
-
-    if( typeof rawSecret === 'string' && rawSecret.length > 0 && err.error.includes( rawSecret ))
-    {
-        err.error = err.error.split( rawSecret ).join( '[REDACTED]' );
-    }
+    err.error = redactSecretText( err.error, rawSecret );
 
     if( err.issues )
     {
@@ -1261,154 +1661,166 @@ export function deepEqual( left: any, right: any, seen: WeakMap<object, WeakSet<
         return false;
     }
 
-    const seenRight = seen.get( left );
+    let seenRight = seen.get( left );
 
     if( seenRight?.has( right )){ return true }
 
-    if( seenRight ){ seenRight.add( right ) }
-    else { seen.set( left, new WeakSet([right])) }
-
-    if( Array.isArray( left ) || Array.isArray( right ))
+    if( !seenRight )
     {
-        if( !Array.isArray( left ) || !Array.isArray( right ) || left.length !== right.length ){ return false }
+        seenRight = new WeakSet<object>();
+        seen.set( left, seenRight );
+    }
 
-        for( let i = 0; i < left.length; i++ )
+    seenRight.add( right );
+
+    try
+    {
+        if( Array.isArray( left ) || Array.isArray( right ))
         {
-            if( !deepEqual( left[i], right[i], seen )){ return false }
+            if( !Array.isArray( left ) || !Array.isArray( right ) || left.length !== right.length ){ return false }
+
+            for( let i = 0; i < left.length; i++ )
+            {
+                if( !deepEqual( left[i], right[i], seen )){ return false }
+            }
+
+            return true;
         }
 
-        return true;
-    }
+        if( left instanceof Date || right instanceof Date )
+        {
+            return left instanceof Date && right instanceof Date && Object.is( left.getTime(), right.getTime());
+        }
 
-    if( left instanceof Date || right instanceof Date )
-    {
-        return left instanceof Date && right instanceof Date && Object.is( left.getTime(), right.getTime());
-    }
+        if( left instanceof URL || right instanceof URL )
+        {
+            return left instanceof URL && right instanceof URL && left.href === right.href;
+        }
 
-    if( left instanceof URL || right instanceof URL )
-    {
-        return left instanceof URL && right instanceof URL && left.href === right.href;
-    }
+        if( left instanceof RegExp || right instanceof RegExp )
+        {
+            return left instanceof RegExp &&
+                right instanceof RegExp &&
+                left.source === right.source &&
+                left.flags === right.flags;
+        }
 
-    if( left instanceof RegExp || right instanceof RegExp )
-    {
-        return left instanceof RegExp &&
-            right instanceof RegExp &&
-            left.source === right.source &&
-            left.flags === right.flags;
-    }
+        if( left instanceof ArrayBuffer || right instanceof ArrayBuffer )
+        {
+            if( !( left instanceof ArrayBuffer ) || !( right instanceof ArrayBuffer ) || left.byteLength !== right.byteLength )
+            {
+                return false;
+            }
 
-    if( left instanceof ArrayBuffer || right instanceof ArrayBuffer )
-    {
-        if( !( left instanceof ArrayBuffer ) || !( right instanceof ArrayBuffer ) || left.byteLength !== right.byteLength )
+            const a = new Uint8Array( left );
+            const b = new Uint8Array( right );
+
+            for( let i = 0; i < a.length; i++ )
+            {
+                if( a[i] !== b[i]){ return false }
+            }
+
+            return true;
+        }
+
+        if( ArrayBuffer.isView( left ) || ArrayBuffer.isView( right ))
+        {
+            if(
+                !ArrayBuffer.isView( left ) ||
+                !ArrayBuffer.isView( right ) ||
+                left.constructor !== right.constructor ||
+                left.byteLength !== right.byteLength
+            )
+            {
+                return false;
+            }
+
+            const a = new Uint8Array( left.buffer, left.byteOffset, left.byteLength );
+            const b = new Uint8Array( right.buffer, right.byteOffset, right.byteLength );
+
+            for( let i = 0; i < a.length; i++ )
+            {
+                if( a[i] !== b[i]){ return false }
+            }
+
+            return true;
+        }
+
+        if( left instanceof Error || right instanceof Error )
+        {
+            return left instanceof Error &&
+                right instanceof Error &&
+                left.constructor === right.constructor &&
+                left.name === right.name &&
+                left.message === right.message;
+        }
+
+        if( left instanceof Set || right instanceof Set )
+        {
+            if( !( left instanceof Set ) || !( right instanceof Set ) || left.size !== right.size ){ return false }
+
+            const unmatched = [ ...right ];
+
+            for( const value of left )
+            {
+                const index = unmatched.findIndex( candidate => deepEqual( value, candidate, seen ));
+
+                if( index === -1 ){ return false }
+
+                unmatched.splice( index, 1 );
+            }
+
+            return true;
+        }
+
+        if( left instanceof Map || right instanceof Map )
+        {
+            if( !( left instanceof Map ) || !( right instanceof Map ) || left.size !== right.size ){ return false }
+
+            const unmatched = [ ...right.entries() ];
+
+            for( const [ key, value ] of left )
+            {
+                const index = unmatched.findIndex(([ candidateKey, candidateValue ]) =>
+                    deepEqual( key, candidateKey, seen ) && deepEqual( value, candidateValue, seen )
+                );
+
+                if( index === -1 ){ return false }
+
+                unmatched.splice( index, 1 );
+            }
+
+            return true;
+        }
+
+        const leftProto = Object.getPrototypeOf( left );
+        const rightProto = Object.getPrototypeOf( right );
+        const leftPlain = leftProto === Object.prototype || leftProto === null;
+        const rightPlain = rightProto === Object.prototype || rightProto === null;
+
+        if( leftPlain !== rightPlain || ( !leftPlain && leftProto !== rightProto ))
         {
             return false;
         }
 
-        const a = new Uint8Array( left );
-        const b = new Uint8Array( right );
+        const leftKeys = Object.keys( left ).sort();
+        const rightKeys = Object.keys( right ).sort();
 
-        for( let i = 0; i < a.length; i++ )
+        if( leftKeys.length !== rightKeys.length ){ return false }
+
+        for( let i = 0; i < leftKeys.length; i++ )
         {
-            if( a[i] !== b[i]){ return false }
+            const key = leftKeys[i];
+
+            if( key !== rightKeys[i] || !deepEqual( left[key], right[key], seen )){ return false }
         }
 
         return true;
     }
-
-    if( ArrayBuffer.isView( left ) || ArrayBuffer.isView( right ))
+    finally
     {
-        if(
-            !ArrayBuffer.isView( left ) ||
-            !ArrayBuffer.isView( right ) ||
-            left.constructor !== right.constructor ||
-            left.byteLength !== right.byteLength
-        )
-        {
-            return false;
-        }
-
-        const a = new Uint8Array( left.buffer, left.byteOffset, left.byteLength );
-        const b = new Uint8Array( right.buffer, right.byteOffset, right.byteLength );
-
-        for( let i = 0; i < a.length; i++ )
-        {
-            if( a[i] !== b[i]){ return false }
-        }
-
-        return true;
+        seenRight.delete( right );
     }
-
-    if( left instanceof Error || right instanceof Error )
-    {
-        return left instanceof Error &&
-            right instanceof Error &&
-            left.constructor === right.constructor &&
-            left.name === right.name &&
-            left.message === right.message;
-    }
-
-    if( left instanceof Set || right instanceof Set )
-    {
-        if( !( left instanceof Set ) || !( right instanceof Set ) || left.size !== right.size ){ return false }
-
-        const unmatched = [ ...right ];
-
-        for( const value of left )
-        {
-            const index = unmatched.findIndex( candidate => deepEqual( value, candidate, seen ));
-
-            if( index === -1 ){ return false }
-
-            unmatched.splice( index, 1 );
-        }
-
-        return true;
-    }
-
-    if( left instanceof Map || right instanceof Map )
-    {
-        if( !( left instanceof Map ) || !( right instanceof Map ) || left.size !== right.size ){ return false }
-
-        const unmatched = [ ...right.entries() ];
-
-        for( const [ key, value ] of left )
-        {
-            const index = unmatched.findIndex(([ candidateKey, candidateValue ]) =>
-                deepEqual( key, candidateKey, seen ) && deepEqual( value, candidateValue, seen )
-            );
-
-            if( index === -1 ){ return false }
-
-            unmatched.splice( index, 1 );
-        }
-
-        return true;
-    }
-
-    const leftProto = Object.getPrototypeOf( left );
-    const rightProto = Object.getPrototypeOf( right );
-    const leftPlain = leftProto === Object.prototype || leftProto === null;
-    const rightPlain = rightProto === Object.prototype || rightProto === null;
-
-    if( leftPlain !== rightPlain || ( !leftPlain && leftProto !== rightProto ))
-    {
-        return false;
-    }
-
-    const leftKeys = Object.keys( left ).sort();
-    const rightKeys = Object.keys( right ).sort();
-
-    if( leftKeys.length !== rightKeys.length ){ return false }
-
-    for( let i = 0; i < leftKeys.length; i++ )
-    {
-        const key = leftKeys[i];
-
-        if( key !== rightKeys[i] || !deepEqual( left[key], right[key], seen )){ return false }
-    }
-
-    return true;
 }
 
 function mixHash( h: number, part: number ): number
@@ -1464,8 +1876,33 @@ function mixNumberHash( h: number, value: number ): number
     return mixHash( mixHash( h, uniqueFloat64Words[0]), uniqueFloat64Words[1]);
 }
 
+function mixBytesHash( h: number, bytes: Uint8Array ): number
+{
+    const len = bytes.length;
+    h = mixHash( h, len );
+
+    if( len <= 64 )
+    {
+        for( let i = 0; i < len; i++ )
+        {
+            h = mixHash( h, bytes[i]);
+        }
+
+        return h;
+    }
+
+    const step = len >>> 5;
+
+    for( let i = 0; i < len; i += step )
+    {
+        h = mixHash( h, bytes[i]);
+    }
+
+    return mixHash( h, bytes[len - 1]);
+}
+
 /**
- * Order-independent content hash for plain objects / arrays.
+ * Order-independent content hash for plain objects / arrays / URL / binary buffers / Set / Map.
  * Returns `undefined` for cycles and non-plain values (caller uses deepEqual list).
  * Collisions are resolved with `deepEqual`.
  */
@@ -1506,12 +1943,82 @@ function uniqueContentHash( value: any, seen?: WeakSet<object> ): number | undef
 
     if( value instanceof RegExp ){ return mixStringHash( 0x70000000, `${value.source}/${value.flags}` ) >>> 0 }
 
-    if( value instanceof Map || value instanceof Set || ArrayBuffer.isView( value ) || value instanceof ArrayBuffer )
+    if( value instanceof URL ){ return mixStringHash( 0x71000000, value.href ) >>> 0 }
+
+    if( value instanceof ArrayBuffer )
     {
-        return undefined;
+        return mixBytesHash( 0x72000000, new Uint8Array( value )) >>> 0;
+    }
+
+    if( ArrayBuffer.isView( value ))
+    {
+        const bytes = new Uint8Array( value.buffer, value.byteOffset, value.byteLength );
+
+        return mixBytesHash( mixStringHash( 0x73000000, value.constructor.name ), bytes ) >>> 0;
     }
 
     if( seen?.has( value )){ return undefined }
+
+    if( value instanceof Set )
+    {
+        const cycleSet = seen ?? new WeakSet<object>();
+        cycleSet.add( value );
+
+        try
+        {
+            let sum = 0;
+            let xor = 0;
+
+            for( const item of value )
+            {
+                const child = uniqueContentHash( item, cycleSet );
+
+                if( child === undefined ){ return undefined }
+
+                sum = ( sum + child ) | 0;
+                xor ^= child;
+            }
+
+            return mixHash( mixHash( mixHash( 0x74000000, value.size ), sum ), xor ) >>> 0;
+        }
+        finally
+        {
+            cycleSet.delete( value );
+        }
+    }
+
+    if( value instanceof Map )
+    {
+        const cycleSet = seen ?? new WeakSet<object>();
+        cycleSet.add( value );
+
+        try
+        {
+            let sum = 0;
+            let xor = 0;
+
+            for( const [ k, v ] of value )
+            {
+                const kh = uniqueContentHash( k, cycleSet );
+
+                if( kh === undefined ){ return undefined }
+
+                const vh = uniqueContentHash( v, cycleSet );
+
+                if( vh === undefined ){ return undefined }
+
+                const entryHash = mixHash( mixHash( 0x75000001, kh ), vh );
+                sum = ( sum + entryHash ) | 0;
+                xor ^= entryHash;
+            }
+
+            return mixHash( mixHash( mixHash( 0x75000000, value.size ), sum ), xor ) >>> 0;
+        }
+        finally
+        {
+            cycleSet.delete( value );
+        }
+    }
 
     if( Array.isArray( value ))
     {
@@ -1597,7 +2104,7 @@ function uniqueContentHash( value: any, seen?: WeakSet<object> ): number | undef
     }
 }
 
-export function hasUniqueItems( v: any[]): boolean
+export function createUniqueItemSet(): { add : ( item: any ) => boolean }
 {
     let seenStrings: Set<string> | undefined;
     let seenNumbers: Set<number> | undefined;
@@ -1613,146 +2120,169 @@ export function hasUniqueItems( v: any[]): boolean
     const collisionBuckets = new Map<number, any[]>();
     const complex: any[] = [];
 
+    return {
+        add( item: any ): boolean
+        {
+            if( item === null )
+            {
+                if( seenNull ){ return false }
+
+                seenNull = true;
+
+                return true;
+            }
+
+            if( item === undefined )
+            {
+                if( seenUndefined ){ return false }
+
+                seenUndefined = true;
+
+                return true;
+            }
+
+            const type = typeof item;
+
+            if( type === 'string' )
+            {
+                seenStrings ??= new Set();
+
+                if( seenStrings.has( item )){ return false }
+
+                seenStrings.add( item );
+
+                return true;
+            }
+
+            if( type === 'number' )
+            {
+                if( Object.is( item, -0 ))
+                {
+                    if( seenNegZero ){ return false }
+
+                    seenNegZero = true;
+
+                    return true;
+                }
+
+                seenNumbers ??= new Set();
+
+                if( seenNumbers.has( item )){ return false }
+
+                seenNumbers.add( item );
+
+                return true;
+            }
+
+            if( type === 'boolean' )
+            {
+                if( item )
+                {
+                    if( seenTrue ){ return false }
+
+                    seenTrue = true;
+                }
+                else
+                {
+                    if( seenFalse ){ return false }
+
+                    seenFalse = true;
+                }
+
+                return true;
+            }
+
+            if( type === 'bigint' )
+            {
+                seenBigints ??= new Set();
+
+                if( seenBigints.has( item )){ return false }
+
+                seenBigints.add( item );
+
+                return true;
+            }
+
+            if( type === 'object' )
+            {
+                if( item instanceof Date )
+                {
+                    const time = item.getTime();
+                    seenDates ??= new Set();
+
+                    if( seenDates.has( time )){ return false }
+
+                    seenDates.add( time );
+
+                    return true;
+                }
+
+                if( item instanceof RegExp )
+                {
+                    const key = `${item.source}/${item.flags}`;
+                    seenRegex ??= new Set();
+
+                    if( seenRegex.has( key )){ return false }
+
+                    seenRegex.add( key );
+
+                    return true;
+                }
+
+                const hash = uniqueContentHash( item );
+
+                if( hash !== undefined )
+                {
+                    const first = firstByHash.get( hash );
+
+                    if( first === undefined )
+                    {
+                        firstByHash.set( hash, item );
+
+                        return true;
+                    }
+
+                    const bucket = collisionBuckets.get( hash );
+
+                    if( !bucket )
+                    {
+                        if( deepEqual( item, first )){ return false }
+
+                        collisionBuckets.set( hash, [ first, item ]);
+
+                        return true;
+                    }
+
+                    for( let j = 0; j < bucket.length; j++ )
+                    {
+                        if( deepEqual( item, bucket[j])){ return false }
+                    }
+
+                    bucket.push( item );
+
+                    return true;
+                }
+            }
+
+            for( let j = 0; j < complex.length; j++ )
+            {
+                if( deepEqual( item, complex[j])){ return false }
+            }
+
+            complex.push( item );
+
+            return true;
+        }
+    };
+}
+
+export function hasUniqueItems( v: any[]): boolean
+{
+    const tracker = createUniqueItemSet();
+
     for( let i = 0; i < v.length; i++ )
     {
-        const item = v[i];
-
-        if( item === null )
-        {
-            if( seenNull ){ return false }
-
-            seenNull = true;
-            continue;
-        }
-
-        if( item === undefined )
-        {
-            if( seenUndefined ){ return false }
-
-            seenUndefined = true;
-            continue;
-        }
-
-        const type = typeof item;
-
-        if( type === 'string' )
-        {
-            seenStrings ??= new Set();
-
-            if( seenStrings.has( item )){ return false }
-
-            seenStrings.add( item );
-            continue;
-        }
-
-        if( type === 'number' )
-        {
-            if( Object.is( item, -0 ))
-            {
-                if( seenNegZero ){ return false }
-
-                seenNegZero = true;
-                continue;
-            }
-
-            seenNumbers ??= new Set();
-
-            if( seenNumbers.has( item )){ return false }
-
-            seenNumbers.add( item );
-            continue;
-        }
-
-        if( type === 'boolean' )
-        {
-            if( item )
-            {
-                if( seenTrue ){ return false }
-
-                seenTrue = true;
-            }
-            else
-            {
-                if( seenFalse ){ return false }
-
-                seenFalse = true;
-            }
-
-            continue;
-        }
-
-        if( type === 'bigint' )
-        {
-            seenBigints ??= new Set();
-
-            if( seenBigints.has( item )){ return false }
-
-            seenBigints.add( item );
-            continue;
-        }
-
-        if( type === 'object' )
-        {
-            if( item instanceof Date )
-            {
-                const time = item.getTime();
-                seenDates ??= new Set();
-
-                if( seenDates.has( time )){ return false }
-
-                seenDates.add( time );
-                continue;
-            }
-
-            if( item instanceof RegExp )
-            {
-                const key = `${item.source}/${item.flags}`;
-                seenRegex ??= new Set();
-
-                if( seenRegex.has( key )){ return false }
-
-                seenRegex.add( key );
-                continue;
-            }
-
-            const hash = uniqueContentHash( item );
-
-            if( hash !== undefined )
-            {
-                const first = firstByHash.get( hash );
-
-                if( first === undefined )
-                {
-                    firstByHash.set( hash, item );
-                    continue;
-                }
-
-                const bucket = collisionBuckets.get( hash );
-
-                if( !bucket )
-                {
-                    if( deepEqual( item, first )){ return false }
-
-                    collisionBuckets.set( hash, [first, item]);
-                    continue;
-                }
-
-                for( let j = 0; j < bucket.length; j++ )
-                {
-                    if( deepEqual( item, bucket[j])){ return false }
-                }
-
-                bucket.push( item );
-                continue;
-            }
-        }
-
-        for( let j = 0; j < complex.length; j++ )
-        {
-            if( deepEqual( item, complex[j])){ return false }
-        }
-
-        complex.push( item );
+        if( !tracker.add( v[i])){ return false }
     }
 
     return true;
@@ -1789,13 +2319,34 @@ export function isMultipleOfValid( v: number | bigint, n: number | bigint ): boo
     return isMultipleOfNumber( v, n );
 }
 
+const dateBoundCache = new Map<string, number>();
+const MAX_DATE_BOUND_CACHE = 512;
+
+function parseDateBoundMs( bound: string ): number
+{
+    const cached = dateBoundCache.get( bound );
+
+    if( cached !== undefined ){ return cached }
+
+    const parsed = Date.parse( bound );
+
+    if( dateBoundCache.size >= MAX_DATE_BOUND_CACHE )
+    {
+        dateBoundCache.delete( dateBoundCache.keys().next().value! );
+    }
+
+    dateBoundCache.set( bound, parsed );
+
+    return parsed;
+}
+
 export function isMinDateValid( v: any, bound: string ): boolean
 {
     const ts = extractDateEpochMs( v );
 
     if( ts === undefined ){ return true }
 
-    const boundMs = Date.parse( bound );
+    const boundMs = parseDateBoundMs( bound );
 
     return !Number.isNaN( ts ) && !Number.isNaN( boundMs ) && ts >= boundMs;
 }
@@ -1806,13 +2357,138 @@ export function isMaxDateValid( v: any, bound: string ): boolean
 
     if( ts === undefined ){ return true }
 
-    const boundMs = Date.parse( bound );
+    const boundMs = parseDateBoundMs( bound );
 
     return !Number.isNaN( ts ) && !Number.isNaN( boundMs ) && ts <= boundMs;
 }
 
+export type FormatValidator = RegExp | (( value: string ) => boolean );
+
+const CUSTOM_FORMATS_SYMBOL = Symbol.for( '@webergency-utils/typechecker:customFormats' );
+
+const BUILTIN_FORMATS = new Set<string>([
+    'email',
+    'idn-email',
+    'uuid',
+    'url',
+    'ipv4',
+    'ipv6',
+    'date',
+    'date-time',
+    'byte',
+    'base64url',
+    'password',
+    'binary',
+    'regex',
+    'hostname',
+    'idn-hostname',
+    'uri',
+    'uri-reference',
+    'iri',
+    'iri-reference',
+    'uri-template',
+    'json-pointer',
+    'relative-json-pointer',
+    'time',
+    'duration',
+    'objectId',
+    'ulid',
+    'cuid2',
+    'jwt',
+    'semver'
+]);
+
+const RELATIVE_JSON_POINTER_PREFIX_RE = /^(?:0|[1-9]\d*)(?=$|#|\/)/;
+
+function isJsonPointer( value: string ): boolean
+{
+    if( value.length === 0 ){ return true }
+
+    if( value.charCodeAt( 0 ) !== 47 ){ return false }
+
+    for( let i = 1; i < value.length; i++ )
+    {
+        if( value.charCodeAt( i ) === 126 )
+        {
+            const next = value.charCodeAt( i + 1 );
+
+            if( next !== 48 && next !== 49 ){ return false }
+
+            i++;
+        }
+    }
+
+    return true;
+}
+
+function isRelativeJsonPointer( value: string ): boolean
+{
+    const match = RELATIVE_JSON_POINTER_PREFIX_RE.exec( value );
+
+    if( !match ){ return false }
+
+    const rest = value.slice( match[0].length );
+
+    if( rest === '#' ){ return true }
+
+    return isJsonPointer( rest );
+}
+
+function getCustomFormatsMap(): Map<string, FormatValidator>
+{
+    const g = globalThis as Record<symbol, unknown>;
+    let map = g[CUSTOM_FORMATS_SYMBOL] as Map<string, FormatValidator> | undefined;
+
+    if( !( map instanceof Map ))
+    {
+        map = new Map<string, FormatValidator>();
+        g[CUSTOM_FORMATS_SYMBOL] = map;
+    }
+
+    return map;
+}
+
+/**
+ * Registers a custom string format validator (shared across ESM/CJS boundaries via `globalThis`).
+ * Custom formats take precedence over built-in formats with the same name.
+ */
+export function registerFormat( name: string, check: FormatValidator ): void
+{
+    getCustomFormatsMap().set( name, check );
+}
+
+/** Unregisters a previously registered custom format. Returns `true` if it existed. */
+export function unregisterFormat( name: string ): boolean
+{
+    return getCustomFormatsMap().delete( name );
+}
+
+/** Returns `true` if `name` is either a built-in format or a registered custom format. */
+export function hasFormat( name: string ): boolean
+{
+    return BUILTIN_FORMATS.has( name ) || getCustomFormatsMap().has( name );
+}
+
+/** Removes all registered custom formats from the global format registry. */
+export function clearCustomFormats(): void
+{
+    getCustomFormatsMap().clear();
+}
+
 export function isFormatValid( v: string, format: string ): boolean
 {
+    const customMap = ( globalThis as Record<symbol, unknown> )[CUSTOM_FORMATS_SYMBOL] as Map<string, FormatValidator> | undefined;
+
+    if( customMap instanceof Map && customMap.size > 0 )
+    {
+        const custom = customMap.get( format );
+
+        if( custom !== undefined )
+        {
+            return typeof custom === 'function' ? Boolean( custom( v )) : testRegex( custom, v );
+        }
+    }
+
     let regex: RegExp | undefined;
     let isValid = true;
 
@@ -1842,6 +2518,8 @@ export function isFormatValid( v: string, format: string ): boolean
         case 'iri': isValid = isIri( v ); break;
         case 'iri-reference': isValid = isIriReference( v ); break;
         case 'uri-template': isValid = isUriTemplate( v ); break;
+        case 'json-pointer': isValid = isJsonPointer( v ); break;
+        case 'relative-json-pointer': isValid = isRelativeJsonPointer( v ); break;
         case 'time': regex = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[zZ]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/; break;
         case 'duration': regex = /^P(?!$)(?:\d+Y)?(?:\d+M)?(?:\d+W)?(?:\d+D)?(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+S)?)?$/; break;
         case 'objectId': regex = /^[0-9a-fA-F]{24}$/; break;
@@ -1855,6 +2533,33 @@ export function isFormatValid( v: string, format: string ): boolean
     if( regex && !testRegex( regex, v )){ isValid = false }
 
     return isValid;
+}
+
+interface AsyncValidationCollector
+{
+    pending : Promise<void>[]
+    ctx     : ValidationContext
+}
+
+let activeAsyncCollector: AsyncValidationCollector | undefined;
+
+export function runWithAsyncValidationCollector<T>(
+    ctx     : ValidationContext,
+    pending : Promise<void>[],
+    fn      : () => T
+): T
+{
+    const prev = activeAsyncCollector;
+    activeAsyncCollector = { pending, ctx };
+
+    try
+    {
+        return fn();
+    }
+    finally
+    {
+        activeAsyncCollector = prev;
+    }
 }
 
 const probeSource = new WeakMap<object, Record<string, any>>();
@@ -2059,7 +2764,7 @@ export const validators = {
                 {
                     try 
                     {
-                        return new RegExp( match[1], match[2]);
+                        return createSafeRegex( match[1], match[2]);
                     }
                     catch ( e ) { /* fall through */ }
                 }
@@ -2067,7 +2772,7 @@ export const validators = {
                 {
                     try 
                     {
-                        return new RegExp( v );
+                        return createSafeRegex( v );
                     }
                     catch ( e ) { /* fall through */ }
                 }
@@ -2077,7 +2782,7 @@ export const validators = {
             {
                 try 
                 {
-                    return new RegExp( v.source, typeof v.flags === 'string' ? v.flags : '' );
+                    return createSafeRegex( v.source, typeof v.flags === 'string' ? v.flags : '' );
                 }
                 catch ( e ) { /* fall through */ }
             }
@@ -2218,92 +2923,112 @@ export const validators = {
             }
         }
 
-        if( shouldMutate( ctx ))
-        {
-            for( let i = 0; i < v.length; i++ )
-            {
-                const next = childValidator( v[i], indexPath( path, i ), ctx );
+        if( !enterContainer( v, path, ctx )){ return v }
 
-                if( !Object.is( v[i], next )){ v[i] = next }
+        try
+        {
+            if( shouldMutate( ctx ))
+            {
+                for( let i = 0; i < v.length; i++ )
+                {
+                    const next = childValidator( v[i], indexPath( path, i ), ctx );
+
+                    if( !Object.is( v[i], next )){ v[i] = next }
+                }
+
+                return v;
             }
 
-            return v;
+            const data: any[] = [];
+
+            for( let i = 0; i < v.length; i++ )
+            {
+                data[i] = childValidator( v[i], indexPath( path, i ), ctx );
+            }
+
+            return data;
         }
-
-        const data: any[] = [];
-
-        for( let i = 0; i < v.length; i++ )
+        finally
         {
-            data[i] = childValidator( v[i], indexPath( path, i ), ctx );
+            exitContainer( v, ctx );
         }
-
-        return data;
     },
 
     props : ( v: any, data: any, path: string, ctx: ValidationContext, props: [string, boolean, Function, boolean?, boolean?][]) => 
     {
-        const inPlace = data === v;
-        const fromHeaders = ctx.from === 'headers';
-        const checkReadOnly = ctx.from !== undefined;
+        if( v === null || typeof v !== 'object' ){ return }
 
-        for( const [ key, isOptional, validator, hasDefault, isReadOnly ] of props ) 
+        if( !enterContainer( v, path, ctx )){ return }
+
+        try
         {
-            const [ hasKey, val, matchedKey ] = resolveObjectPropEntry( v, key, fromHeaders );
-            const child = childPath( path, key );
+            const inPlace = data === v;
+            const fromHeaders = ctx.from === 'headers';
+            const checkReadOnly = ctx.from !== undefined;
 
-            if( isReadOnly && checkReadOnly )
+            for( const [ key, isOptional, validator, hasDefault, isReadOnly ] of props ) 
             {
-                if( hasKey && val !== undefined )
+                const [ hasKey, val, matchedKey ] = resolveObjectPropEntry( v, key, fromHeaders );
+                const child = childPath( path, key );
+
+                if( isReadOnly && checkReadOnly )
                 {
-                    if( ctx.mode === 'strict' )
+                    if( hasKey && val !== undefined )
                     {
-                        report( ctx, child, `ReadOnly<${key}>`, val );
-                        continue;
+                        if( ctx.mode === 'strict' )
+                        {
+                            report( ctx, child, `ReadOnly<${key}>`, val );
+                            continue;
+                        }
+
+                        if( ctx.mode === 'strip' && ctx.unionProbe )
+                        {
+                            ctx.unionProbe.stripped++;
+                            ctx.unionProbe.matched--;
+                        }
                     }
 
-                    if( ctx.mode === 'strip' && ctx.unionProbe )
+                    if( Object.hasOwn( data, matchedKey )){ delete data[matchedKey] }
+
+                    if( hasDefault )
                     {
-                        ctx.unionProbe.stripped++;
-                        ctx.unionProbe.matched--;
+                        const defVal = validator( undefined, child, ctx );
+
+                        if( ctx.success ){ setOwnProperty( data, key, defVal ) }
                     }
+
+                    continue;
                 }
 
-                if( Object.hasOwn( data, matchedKey )){ delete data[matchedKey] }
+                // An absent optional property stays absent. Running its `T | undefined` validator would cost
+                // a union attempt and then write the key back as an explicit `undefined`. A Defaulted
+                // optional must still run — and if the filled default fails a constraint, that error
+                // must stick (there is no silent rollback here).
+                if( isOptional && val === undefined && !hasDefault ){ continue }
 
-                if( hasDefault )
+                const prevErrors = ctx.errors.length;
+                const result = validator( val, child, ctx );
+
+                if( !isOptional && !hasKey && !hasDefault && result === undefined && ctx.errors.length === prevErrors )
                 {
-                    const defVal = validator( undefined, child, ctx );
-
-                    if( ctx.success ){ setOwnProperty( data, key, defVal ) }
+                    report( ctx, child, `Required<${key}>`, undefined );
+                    continue;
                 }
 
-                continue;
+                if( inPlace && matchedKey !== key && hasKey )
+                {
+                    delete data[matchedKey];
+                }
+
+                if( ctx.success && ( !inPlace || matchedKey !== key || !Object.is( val, result ) || ( val === undefined && !hasKey )))
+                {
+                    setOwnProperty( data, key, result );
+                }
             }
-
-            // An absent optional property stays absent. Running its `T | undefined` validator would cost
-            // a union attempt and then write the key back as an explicit `undefined`. A Defaulted
-            // optional must still run — and if the filled default fails a constraint, that error
-            // must stick (there is no silent rollback here).
-            if( isOptional && val === undefined && !hasDefault ){ continue }
-
-            const prevErrors = ctx.errors.length;
-            const result = validator( val, child, ctx );
-
-            if( !isOptional && !hasKey && !hasDefault && result === undefined && ctx.errors.length === prevErrors )
-            {
-                report( ctx, child, `Required<${key}>`, undefined );
-                continue;
-            }
-
-            if( inPlace && matchedKey !== key && hasKey )
-            {
-                delete data[matchedKey];
-            }
-
-            if( ctx.success && ( !inPlace || matchedKey !== key || !Object.is( val, result ) || ( val === undefined && !hasKey )))
-            {
-                setOwnProperty( data, key, result );
-            }
+        }
+        finally
+        {
+            exitContainer( v, ctx );
         }
     },
 
@@ -2362,28 +3087,37 @@ export const validators = {
     {
         if( !isPlainObject( v )){ return }
 
-        const effectiveKeys = ctx.from === 'headers' ? expandHeaderAllowedKeys( knownKeys ) : knownKeys;
-        const inPlace = data === v;
-        const probe = ctx.mode === 'strip' ? ctx.unionProbe : undefined;
-        let matched = 0;
+        if( !enterContainer( v, path, ctx )){ return }
 
-        for( const key of Object.keys( v )) 
+        try
         {
-            const val = v[key];
+            const effectiveKeys = ctx.from === 'headers' ? expandHeaderAllowedKeys( knownKeys ) : knownKeys;
+            const inPlace = data === v;
+            const probe = ctx.mode === 'strip' ? ctx.unionProbe : undefined;
+            let matched = 0;
 
-            if( probe && val !== undefined ){ matched++ }
-
-            if( keySetHas( effectiveKeys, key )){ continue }
-
-            const next = childValidator( val, childPath( path, key ), ctx );
-
-            if( !inPlace || !Object.is( val, next ))
+            for( const key of Object.keys( v )) 
             {
-                setOwnProperty( data, key, next );
-            }
-        }
+                const val = v[key];
 
-        if( probe && ctx.success ){ probe.matched += matched }
+                if( probe && val !== undefined ){ matched++ }
+
+                if( keySetHas( effectiveKeys, key )){ continue }
+
+                const next = childValidator( val, childPath( path, key ), ctx );
+
+                if( !inPlace || !Object.is( val, next ))
+                {
+                    setOwnProperty( data, key, next );
+                }
+            }
+
+            if( probe && ctx.success ){ probe.matched += matched }
+        }
+        finally
+        {
+            exitContainer( v, ctx );
+        }
     },
 
     patternProps : (
@@ -2398,79 +3132,88 @@ export const validators = {
     {
         if( !isPlainObject( v )){ return }
 
-        const effectiveKeys = ctx.from === 'headers' ? expandHeaderAllowedKeys( knownKeys ) : knownKeys;
-        const inPlace = data === v;
-        const probe = ctx.mode === 'strip' ? ctx.unionProbe : undefined;
-        let matched = 0;
+        if( !enterContainer( v, path, ctx )){ return }
 
-        for( const key of Object.keys( v ))
+        try
         {
-            const val = v[key];
+            const effectiveKeys = ctx.from === 'headers' ? expandHeaderAllowedKeys( knownKeys ) : knownKeys;
+            const inPlace = data === v;
+            const probe = ctx.mode === 'strip' ? ctx.unionProbe : undefined;
+            let matched = 0;
 
-            if( keySetHas( effectiveKeys, key ))
+            for( const key of Object.keys( v ))
             {
-                if( probe && val !== undefined ){ matched++ }
+                const val = v[key];
 
-                continue;
-            }
-
-            let matchedPattern = false;
-            let next = val;
-
-            for( let i = 0; i < patterns.length; i++ )
-            {
-                const [ regex, validator ] = patterns[i];
-
-                if( testRegex( regex, key ))
+                if( keySetHas( effectiveKeys, key ))
                 {
-                    matchedPattern = true;
-                    next = validator( next, childPath( path, key ), ctx );
+                    if( probe && val !== undefined ){ matched++ }
+
+                    continue;
+                }
+
+                let matchedPattern = false;
+                let next = val;
+
+                for( let i = 0; i < patterns.length; i++ )
+                {
+                    const [ regex, validator ] = patterns[i];
+
+                    if( testRegex( regex, key ))
+                    {
+                        matchedPattern = true;
+                        next = validator( next, childPath( path, key ), ctx );
+                    }
+                }
+
+                if( matchedPattern )
+                {
+                    if( probe && val !== undefined ){ matched++ }
+
+                    if( !inPlace || !Object.is( val, next ))
+                    {
+                        setOwnProperty( data, key, next );
+                    }
+
+                    continue;
+                }
+
+                if( indexValidator )
+                {
+                    if( probe && val !== undefined ){ matched++ }
+
+                    const idxNext = indexValidator( val, childPath( path, key ), ctx );
+
+                    if( !inPlace || !Object.is( val, idxNext ))
+                    {
+                        setOwnProperty( data, key, idxNext );
+                    }
+
+                    continue;
+                }
+
+                if( ctx.mode === 'strict' )
+                {
+                    report( ctx, path, `PropertyNotAllowed<${key}>`, val );
+                }
+                else if( ctx.mode === 'strip' )
+                {
+                    if( probe && val !== undefined ){ probe.stripped++ }
+
+                    if( inPlace ){ delete data[key] }
+                }
+                else if( !inPlace )
+                {
+                    setOwnProperty( data, key, val );
                 }
             }
 
-            if( matchedPattern )
-            {
-                if( probe && val !== undefined ){ matched++ }
-
-                if( !inPlace || !Object.is( val, next ))
-                {
-                    setOwnProperty( data, key, next );
-                }
-
-                continue;
-            }
-
-            if( indexValidator )
-            {
-                if( probe && val !== undefined ){ matched++ }
-
-                const idxNext = indexValidator( val, childPath( path, key ), ctx );
-
-                if( !inPlace || !Object.is( val, idxNext ))
-                {
-                    setOwnProperty( data, key, idxNext );
-                }
-
-                continue;
-            }
-
-            if( ctx.mode === 'strict' )
-            {
-                report( ctx, path, `PropertyNotAllowed<${key}>`, val );
-            }
-            else if( ctx.mode === 'strip' )
-            {
-                if( probe && val !== undefined ){ probe.stripped++ }
-
-                if( inPlace ){ delete data[key] }
-            }
-            else if( !inPlace )
-            {
-                setOwnProperty( data, key, val );
-            }
+            if( probe && ctx.success ){ probe.matched += matched }
         }
-
-        if( probe && ctx.success ){ probe.matched += matched }
+        finally
+        {
+            exitContainer( v, ctx );
+        }
     },
 
     object : ( v: any, path: string, ctx: ValidationContext, allowedKeys?: string[] | Set<string>, expected: string = 'Type<Object>' ) => 
@@ -2769,7 +3512,9 @@ export const validators = {
                 mutate         : false,
                 root           : ctx.root,
                 dynamicAnchors : ctx.dynamicAnchors,
-                secretDepth    : ctx.secretDepth
+                secretDepth    : ctx.secretDepth,
+                depth          : ctx.depth,
+                visiting       : ctx.visiting
             };
             itemCheck( v[i], indexPath( path, i ), probe );
 
@@ -2811,7 +3556,9 @@ export const validators = {
                 mutate         : false,
                 root           : ctx.root,
                 dynamicAnchors : ctx.dynamicAnchors,
-                secretDepth    : ctx.secretDepth
+                secretDepth    : ctx.secretDepth,
+                depth          : ctx.depth,
+                visiting       : ctx.visiting
             };
             keyCheck( key, keyPath, probe );
 
@@ -2841,6 +3588,48 @@ export const validators = {
 
         if( res && typeof ( res as PromiseLike<unknown> ).then === 'function' )
         {
+            if( activeAsyncCollector )
+            {
+                const targetCtx = activeAsyncCollector.ctx;
+                const expected = fn.name ? `Custom<${fn.name}>` : 'Custom';
+                const secretDepth = ctx.secretDepth ?? 0;
+
+                activeAsyncCollector.pending.push(
+                    Promise.resolve( res ).then(
+                        ok =>
+                        {
+                            if( !ok )
+                            {
+                                const prevDepth = targetCtx.secretDepth;
+                                targetCtx.secretDepth = secretDepth;
+                                report( targetCtx, path, expected, v, message );
+                                targetCtx.secretDepth = prevDepth;
+
+                                if( secretDepth > 0 )
+                                {
+                                    redactErrorEntry( targetCtx.errors[targetCtx.errors.length - 1], v );
+                                }
+                            }
+                        },
+                        err =>
+                        {
+                            const rawMsg = err instanceof Error ? err.message : String( err );
+
+                            if( secretDepth > 0 )
+                            {
+                                report( targetCtx, path, redactSecretText( rawMsg, v ), '[REDACTED]' );
+                            }
+                            else
+                            {
+                                report( targetCtx, path, rawMsg, v, message );
+                            }
+                        }
+                    )
+                );
+
+                return v;
+            }
+
             report( ctx, path, fn.name ? `AsyncCustomNotSupported<${fn.name}>` : 'AsyncCustomNotSupported', v, message );
 
             return v;
@@ -2925,7 +3714,9 @@ export const validators = {
             transform       : ctx.transform,
             dynamicAnchors  : ctx.dynamicAnchors,
             unionResolution : ctx.unionResolution,
-            secretDepth     : ctx.secretDepth
+            secretDepth     : ctx.secretDepth,
+            depth           : ctx.depth,
+            visiting        : ctx.visiting
         };
 
         const accept = ( val: any ) =>
@@ -3109,12 +3900,12 @@ export const validators = {
         }
 
         ctx.success = false;
-        ctx.errors.push({
+        ctx.errors.push( attachErrorMeta({
             path,
             value  : v,
             error  : expected,
             issues : unionErrors.length > 0 ? unionErrors : undefined
-        });
+        }, expected ));
 
         return v;
     },
@@ -3155,24 +3946,63 @@ export const validators = {
         const restEnd = v.length - suffixLen;
         const fixedCount = Math.min( restEnd, checks.length );
 
-        if( shouldMutate( ctx ))
+        if( !enterContainer( v, path, ctx )){ return v }
+
+        try
         {
+            if( shouldMutate( ctx ))
+            {
+                for( let i = 0; i < fixedCount; i++ )
+                {
+                    if( i >= minPrefix && v[i] === undefined ){ continue }
+
+                    const next = checks[i]( v[i], indexPath( path, i ), ctx );
+
+                    if( !Object.is( v[i], next )){ v[i] = next }
+                }
+
+                if( restValidator )
+                {
+                    for( let i = fixedCount; i < restEnd; i++ )
+                    {
+                        const next = restValidator( v[i], indexPath( path, i ), ctx );
+
+                        if( !Object.is( v[i], next )){ v[i] = next }
+                    }
+                }
+
+                if( suffixChecks )
+                {
+                    for( let j = 0; j < suffixLen; j++ )
+                    {
+                        const idx = restEnd + j;
+                        const next = suffixChecks[j]( v[idx], indexPath( path, idx ), ctx );
+
+                        if( !Object.is( v[idx], next )){ v[idx] = next }
+                    }
+                }
+
+                return v;
+            }
+
+            const data: any[] = [];
+
             for( let i = 0; i < fixedCount; i++ )
             {
-                if( i >= minPrefix && v[i] === undefined ){ continue }
+                if( i >= minPrefix && v[i] === undefined )
+                {
+                    data[i] = undefined;
+                    continue;
+                }
 
-                const next = checks[i]( v[i], indexPath( path, i ), ctx );
-
-                if( !Object.is( v[i], next )){ v[i] = next }
+                data[i] = checks[i]( v[i], indexPath( path, i ), ctx );
             }
 
             if( restValidator )
             {
                 for( let i = fixedCount; i < restEnd; i++ )
                 {
-                    const next = restValidator( v[i], indexPath( path, i ), ctx );
-
-                    if( !Object.is( v[i], next )){ v[i] = next }
+                    data[i] = restValidator( v[i], indexPath( path, i ), ctx );
                 }
             }
 
@@ -3181,46 +4011,16 @@ export const validators = {
                 for( let j = 0; j < suffixLen; j++ )
                 {
                     const idx = restEnd + j;
-                    const next = suffixChecks[j]( v[idx], indexPath( path, idx ), ctx );
-
-                    if( !Object.is( v[idx], next )){ v[idx] = next }
+                    data[idx] = suffixChecks[j]( v[idx], indexPath( path, idx ), ctx );
                 }
             }
 
-            return v;
+            return data;
         }
-
-        const data: any[] = [];
-
-        for( let i = 0; i < fixedCount; i++ )
+        finally
         {
-            if( i >= minPrefix && v[i] === undefined )
-            {
-                data[i] = undefined;
-                continue;
-            }
-
-            data[i] = checks[i]( v[i], indexPath( path, i ), ctx );
+            exitContainer( v, ctx );
         }
-
-        if( restValidator )
-        {
-            for( let i = fixedCount; i < restEnd; i++ )
-            {
-                data[i] = restValidator( v[i], indexPath( path, i ), ctx );
-            }
-        }
-
-        if( suffixChecks )
-        {
-            for( let j = 0; j < suffixLen; j++ )
-            {
-                const idx = restEnd + j;
-                data[idx] = suffixChecks[j]( v[idx], indexPath( path, idx ), ctx );
-            }
-        }
-
-        return data;
     },
 
     any : ( v: any ) => v,
@@ -3302,20 +4102,8 @@ export const validators = {
         }
         catch( e )
         {
-            let safeMsg = e instanceof Error ? e.message : String( e );
-
-            if( typeof v === 'string' && v.length > 0 )
-            {
-                if( safeMsg.includes( v )){ safeMsg = safeMsg.split( v ).join( '[REDACTED]' ) }
-
-                const trimmed = v.trim();
-
-                if( trimmed.length > 0 && safeMsg.includes( trimmed ))
-                {
-                    safeMsg = safeMsg.split( trimmed ).join( '[REDACTED]' );
-                }
-            }
-
+            const rawMsg = e instanceof Error ? e.message : String( e );
+            const safeMsg = redactSecretText( rawMsg, v );
             report( ctx, path, safeMsg, '[REDACTED]' );
 
             return v;
@@ -3344,13 +4132,23 @@ export const validators = {
         {
             const extracted = extractFormDataObject( v );
 
-            if( extracted ){ v = extracted }
+            if( extracted )
+            {
+                v = extracted;
+
+                if( path === '' ){ ctx.root = v }
+            }
         }
         else if( ctx.from === 'headers' )
         {
             const extracted = extractHeadersObject( v );
 
-            if( extracted ){ v = extracted }
+            if( extracted )
+            {
+                v = extracted;
+
+                if( path === '' ){ ctx.root = v }
+            }
         }
 
         if( !isPlainObject( v )) 
@@ -3374,28 +4172,38 @@ export const validators = {
                 return v;
             }
         }
-        const mutate = shouldMutate( ctx );
-        const data = mutate ? v : {};
-        const probe = ctx.mode === 'strip' ? ctx.unionProbe : undefined;
-        let matched = 0;
 
-        for( const key of Object.keys( v )) 
+        if( !enterContainer( v, path, ctx )){ return v }
+
+        try
         {
-            const val = v[key];
+            const mutate = shouldMutate( ctx );
+            const data = mutate ? v : {};
+            const probe = ctx.mode === 'strip' ? ctx.unionProbe : undefined;
+            let matched = 0;
 
-            if( probe && val !== undefined ){ matched++ }
-
-            const next = childValidator( val, childPath( path, key ), ctx );
-
-            if( !mutate || !Object.is( val, next ))
+            for( const key of Object.keys( v )) 
             {
-                setOwnProperty( data, key, next );
+                const val = v[key];
+
+                if( probe && val !== undefined ){ matched++ }
+
+                const next = childValidator( val, childPath( path, key ), ctx );
+
+                if( !mutate || !Object.is( val, next ))
+                {
+                    setOwnProperty( data, key, next );
+                }
             }
+
+            if( probe && ctx.success ){ probe.matched += matched }
+
+            return data;
         }
-
-        if( probe && ctx.success ){ probe.matched += matched }
-
-        return data;
+        finally
+        {
+            exitContainer( v, ctx );
+        }
     },
 
     set : ( v: any, path: string, ctx: ValidationContext, childValidator: Function, message?: string ) => 
@@ -3440,42 +4248,52 @@ export const validators = {
                 return v;
             }
         }
-        let index = 0;
 
-        if( shouldMutate( ctx ))
+        if( !enterContainer( v, path, ctx )){ return v }
+
+        try
         {
-            const nextItems: any[] = [];
-            let changed = false;
+            let index = 0;
+
+            if( shouldMutate( ctx ))
+            {
+                const nextItems: any[] = [];
+                let changed = false;
+
+                for( const item of v )
+                {
+                    const next = childValidator( item, `${path}[${index}]`, ctx );
+                    nextItems.push( next );
+
+                    if( !Object.is( item, next )){ changed = true }
+
+                    index++;
+                }
+
+                if( changed )
+                {
+                    v.clear();
+
+                    for( const item of nextItems ){ v.add( item ) }
+                }
+
+                return v;
+            }
+
+            const data = new Set();
 
             for( const item of v )
             {
-                const next = childValidator( item, `${path}[${index}]`, ctx );
-                nextItems.push( next );
-
-                if( !Object.is( item, next )){ changed = true }
-
+                data.add( childValidator( item, `${path}[${index}]`, ctx ));
                 index++;
             }
 
-            if( changed )
-            {
-                v.clear();
-
-                for( const item of nextItems ){ v.add( item ) }
-            }
-
-            return v;
+            return data;
         }
-
-        const data = new Set();
-
-        for( const item of v )
+        finally
         {
-            data.add( childValidator( item, `${path}[${index}]`, ctx ));
-            index++;
+            exitContainer( v, ctx );
         }
-
-        return data;
     },
 
     map : ( v: any, path: string, ctx: ValidationContext, keyValidator: Function, valueValidator: Function, message?: string ) => 
@@ -3539,40 +4357,49 @@ export const validators = {
             return keyValidator( key, `${path}.key(${key})`, ctx );
         };
 
-        if( shouldMutate( ctx ))
+        if( !enterContainer( v, path, ctx )){ return v }
+
+        try
         {
-            const nextEntries: [ any, any ][] = [];
-            let changed = false;
+            if( shouldMutate( ctx ))
+            {
+                const nextEntries: [ any, any ][] = [];
+                let changed = false;
+
+                for( const [ key, val ] of v.entries())
+                {
+                    const validatedKey = runKey( key );
+                    const validatedVal = valueValidator( val, `${path}[${key}]`, ctx );
+                    nextEntries.push([ validatedKey, validatedVal ]);
+
+                    if( !Object.is( key, validatedKey ) || !Object.is( val, validatedVal )){ changed = true }
+                }
+
+                if( changed )
+                {
+                    v.clear();
+
+                    for( const [ validatedKey, validatedVal ] of nextEntries ){ v.set( validatedKey, validatedVal ) }
+                }
+
+                return v;
+            }
+
+            const data = new Map();
 
             for( const [ key, val ] of v.entries())
             {
                 const validatedKey = runKey( key );
                 const validatedVal = valueValidator( val, `${path}[${key}]`, ctx );
-                nextEntries.push([ validatedKey, validatedVal ]);
-
-                if( !Object.is( key, validatedKey ) || !Object.is( val, validatedVal )){ changed = true }
+                data.set( validatedKey, validatedVal );
             }
 
-            if( changed )
-            {
-                v.clear();
-
-                for( const [ validatedKey, validatedVal ] of nextEntries ){ v.set( validatedKey, validatedVal ) }
-            }
-
-            return v;
+            return data;
         }
-
-        const data = new Map();
-
-        for( const [ key, val ] of v.entries())
+        finally
         {
-            const validatedKey = runKey( key );
-            const validatedVal = valueValidator( val, `${path}[${key}]`, ctx );
-            data.set( validatedKey, validatedVal );
+            exitContainer( v, ctx );
         }
-
-        return data;
     }
 };
 
@@ -3582,15 +4409,26 @@ export function is( validator: Function, value: any, options?: ValidationMode | 
     const mode = typeof opt === 'string' ? opt : ( opt?.mode || 'strict' );
     const from = typeof opt === 'object' ? opt?.from : undefined;
     const unionResolution = typeof opt === 'object' ? opt?.unionResolution : undefined;
-    const ctx: ValidationContext = { success : true, errors : [], mode, from, mutate : true, root : value, unionResolution };
+    const deleteMissing = mode === 'strip' || from !== undefined;
+    const ctx: ValidationContext =
+    {
+        success  : true,
+        errors   : [],
+        mode,
+        from,
+        mutate   : false,
+        root     : value,
+        unionResolution,
+        depth    : 0,
+        visiting : new WeakSet<object>()
+    };
     const res = validator( value, '', ctx );
 
     if( !ctx.success ){ return false }
 
     if( res === value ){ return true }
 
-    // Fallback when a branch returned a side tree (e.g. union) that still needs copying.
-    return commitContainer( value, res );
+    return commitContainer( value, res, undefined, deleteMissing );
 }
 
 export function assert( validator: Function, value: any, options?: ValidationMode | AssertOptions ): any
@@ -3601,7 +4439,19 @@ export function assert( validator: Function, value: any, options?: ValidationMod
     const mutate = typeof opt === 'object' ? opt?.mutate === true : false;
     const transform = typeof opt === 'object' ? opt?.transform : undefined;
     const unionResolution = typeof opt === 'object' ? opt?.unionResolution : undefined;
-    const ctx: ValidationContext = { success : true, errors : [], mode, from, mutate, root : value, transform, unionResolution };
+    const ctx: ValidationContext =
+    {
+        success  : true,
+        errors   : [],
+        mode,
+        from,
+        mutate,
+        root     : value,
+        transform,
+        unionResolution,
+        depth    : 0,
+        visiting : new WeakSet<object>()
+    };
     const res = validator( value, '', ctx );
 
     if( !ctx.success )
@@ -3629,10 +4479,22 @@ export function assertGuard( validator: Function, value: any, options?: Validati
     const mode = typeof opt === 'string' ? opt : ( opt?.mode || 'strict' );
     const from = typeof opt === 'object' ? opt?.from : undefined;
     const unionResolution = typeof opt === 'object' ? opt?.unionResolution : undefined;
-    const ctx: ValidationContext = { success : true, errors : [], mode, from, mutate : true, root : value, unionResolution };
+    const deleteMissing = mode === 'strip' || from !== undefined;
+    const ctx: ValidationContext =
+    {
+        success  : true,
+        errors   : [],
+        mode,
+        from,
+        mutate   : false,
+        root     : value,
+        unionResolution,
+        depth    : 0,
+        visiting : new WeakSet<object>()
+    };
     const res = validator( value, '', ctx );
 
-    if( ctx.success && ( res === value || commitContainer( value, res ))){ return }
+    if( ctx.success && ( res === value || commitContainer( value, res, undefined, deleteMissing ))){ return }
 
     // Root was replaced (e.g. primitive coerce) — binding unchanged; report a normal type failure.
     if( ctx.success && res !== value )
@@ -3640,6 +4502,8 @@ export function assertGuard( validator: Function, value: any, options?: Validati
         ctx.success = true;
         ctx.errors.length = 0;
         ctx.from = undefined;
+        ctx.depth = 0;
+        ctx.visiting = new WeakSet<object>();
         validator( value, '', ctx );
 
         if( ctx.success )
@@ -3663,7 +4527,19 @@ export function validate<T = any>( validator: Function, value: any, options?: Va
     const mutate = typeof opt === 'object' ? opt?.mutate === true : false;
     const transform = typeof opt === 'object' ? opt?.transform : undefined;
     const unionResolution = typeof opt === 'object' ? opt?.unionResolution : undefined;
-    const ctx: ValidationContext = { success : true, errors : [], mode, from, mutate, root : value, transform, unionResolution };
+    const ctx: ValidationContext =
+    {
+        success  : true,
+        errors   : [],
+        mode,
+        from,
+        mutate,
+        root     : value,
+        transform,
+        unionResolution,
+        depth    : 0,
+        visiting : new WeakSet<object>()
+    };
     const res = validator( value, '', ctx );
 
     if( !ctx.success ){ return { success : false, errors : ctx.errors } }
@@ -3679,6 +4555,87 @@ export function validate<T = any>( validator: Function, value: any, options?: Va
     }
 
     return { success : true, errors : [], data : res };
+}
+
+const COMPILED_VALIDATOR_META = Symbol.for( '@webergency-utils/typechecker:CompiledValidatorMeta' );
+
+export async function validateAsync<T = any>(
+    validator : Function | CompiledValidator<T, any>,
+    value     : any,
+    options?  : ValidationMode | ValidationOptions
+): Promise<IValidation<T>>
+{
+    const meta = ( validator as any )[COMPILED_VALIDATOR_META] as { validator : Function, options? : ValidationMode | ValidationOptions } | undefined;
+    const rawValidator = meta ? meta.validator : ( validator as Function );
+    const opt = meta ? mergeValidationOptions( meta.options, options ) : options;
+    const mode = typeof opt === 'string' ? opt : ( opt?.mode || 'strict' );
+    const from = typeof opt === 'object' ? opt?.from : undefined;
+    const mutate = typeof opt === 'object' ? opt?.mutate === true : false;
+    const transform = typeof opt === 'object' ? opt?.transform : undefined;
+    const unionResolution = typeof opt === 'object' ? opt?.unionResolution : undefined;
+    const ctx: ValidationContext =
+    {
+        success  : true,
+        errors   : [],
+        mode,
+        from,
+        mutate,
+        root     : value,
+        transform,
+        unionResolution,
+        depth    : 0,
+        visiting : new WeakSet<object>()
+    };
+    const pending: Promise<void>[] = [];
+    const res = await runWithAsyncValidationCollector( ctx, pending, () => rawValidator( value, '', ctx ));
+
+    if( pending.length > 0 )
+    {
+        await Promise.all( pending );
+    }
+
+    if( !ctx.success ){ return { success : false, errors : ctx.errors } }
+
+    if( mutate )
+    {
+        if( res === value || commitContainer( value, res ))
+        {
+            return { success : true, errors : [], data : value };
+        }
+
+        return { success : true, errors : [], data : res };
+    }
+
+    return { success : true, errors : [], data : res };
+}
+
+export function formatValidationErrors( errors: readonly IValidationError[]): Record<string, string[]>
+{
+    const formatted: Record<string, string[]> = Object.create( null );
+
+    const visit = ( list: readonly IValidationError[]) =>
+    {
+        for( const err of list )
+        {
+            const key = err.path || '$';
+
+            if( !Object.hasOwn( formatted, key ))
+            {
+                setOwnProperty( formatted, key, []);
+            }
+
+            if( !formatted[key].includes( err.error ))
+            {
+                formatted[key].push( err.error );
+            }
+
+            if( err.issues?.length ){ visit( err.issues ) }
+        }
+    };
+
+    visit( errors );
+
+    return formatted;
 }
 
 export function groupErrorsByPath( errors: IValidationError[]): Record<string, { value : any, errors : string[] }> 
@@ -3749,8 +4706,11 @@ export function toZodIssues( errors: IValidationError[])
     return issues;
 }
 
+const ZOD_LIKE_ERROR_BRAND = Symbol.for( '@webergency-utils/typechecker:ZodLikeError' );
+
 export class ZodLikeError extends Error
 {
+    public readonly [ZOD_LIKE_ERROR_BRAND] = true;
     public issues : any[];
 
     constructor( errors: IValidationError[])
@@ -3758,6 +4718,18 @@ export class ZodLikeError extends Error
         super( 'Validation failed' );
         this.name = 'ZodError';
         this.issues = toZodIssues( errors );
+    }
+
+    public static [Symbol.hasInstance]( instance: unknown ): boolean
+    {
+        if( this !== ZodLikeError )
+        {
+            return Function.prototype[Symbol.hasInstance].call( this, instance );
+        }
+
+        return typeof instance === 'object' &&
+            instance !== null &&
+            ( instance as Record<symbol, unknown> )[ZOD_LIKE_ERROR_BRAND] === true;
     }
 }
 
@@ -3920,6 +4892,13 @@ export function createValidator<T = unknown, Input = T>(
     Object.defineProperty( fn, '~standard', {
         value        : createStandardSchema<T, Input>( validator, options )['~standard'],
         writable     : true,
+        configurable : true,
+        enumerable   : false
+    });
+
+    Object.defineProperty( fn, COMPILED_VALIDATOR_META, {
+        value        : { validator, options },
+        writable     : false,
         configurable : true,
         enumerable   : false
     });

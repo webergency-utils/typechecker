@@ -39,12 +39,14 @@ import {
     assertNotTypeParameter,
     bigIntLiteralText,
     BUFFER_LIKE,
+    buildStringMappingRegex,
     buildTemplateLiteralRegex,
     buildWirePropertyMap,
     collectConstraintsFromProps,
     enumMemberTypes,
     extractPropertyJsDocInfo,
     extractTypeJsDocInfo,
+    getBooleanLiteralValue,
     getPropertyType,
     getTemplateIndexInfos,
     getTypeProps,
@@ -58,6 +60,7 @@ import {
     mergeConstraintsWithJsDoc,
     minifyTypeString,
     peelTaggedIntersection,
+    resolveAmbientBuiltinName,
     resolveWirePropertyName,
     stripUndefinedFromUnion,
     tryMergeObjectTypes,
@@ -133,7 +136,7 @@ function applyConstraintsToJsonSchema(
     constraints     : ParsedConstraint[],
     checker?        : ts.TypeChecker,
     defs?           : Record<string, any>,
-    visited?        : Map<number, string>,
+    visited?        : Map<ts.Type, string>,
     counts?         : Map<string, number>,
     circularHashes? : Set<string>,
     options?        : JsonSchemaOptions
@@ -460,7 +463,7 @@ function constrainedBaseKind( type: ts.Type, checker: ts.TypeChecker ): { baseNa
 
     if( flags & ts.TypeFlags.BigInt ){ return { baseName : 'bigint' } }
 
-    if( flags & ts.TypeFlags.Boolean || ( type as any ).intrinsicName === 'boolean' )
+    if( flags & ts.TypeFlags.Boolean )
     {
         return { baseName : 'boolean', baseType : type };
     }
@@ -570,12 +573,38 @@ function buildValidatorScoped(
 
                 if( taggedInfo )
                 {
-                    const checks = members.map( t => buildValidatorScoped( t, checker, validatorsMap, scope, undefined, unionResolution ));
-                    result = createTaggedUnionCheck(
-                        taggedInfo.key,
-                        taggedInfo.arms.map(( arm, i ) => [arm.tag, checks[i]]),
-                        expected
-                    );
+                    const checkByArmType = new Map<ts.Type, ts.Expression>();
+                    const byTag: [string | number | boolean, ts.Expression][] = [];
+
+                    for( const arm of taggedInfo.arms )
+                    {
+                        let armCheck = checkByArmType.get( arm.type );
+
+                        if( !armCheck )
+                        {
+                            armCheck = buildValidatorScoped( arm.type, checker, validatorsMap, scope, undefined, unionResolution );
+                            checkByArmType.set( arm.type, armCheck );
+                        }
+
+                        byTag.push([ arm.tag, armCheck ]);
+                    }
+
+                    let taggedExpr = createTaggedUnionCheck( taggedInfo.key, byTag, expected );
+
+                    if( taggedInfo.hasNull && taggedInfo.hasUndefined )
+                    {
+                        taggedExpr = createNullableCheck( 'nullish', taggedExpr );
+                    }
+                    else if( taggedInfo.hasNull )
+                    {
+                        taggedExpr = createNullableCheck( 'nullable', taggedExpr );
+                    }
+                    else if( taggedInfo.hasUndefined )
+                    {
+                        taggedExpr = createNullableCheck( 'optional', taggedExpr );
+                    }
+
+                    result = taggedExpr;
                 }
                 else
                 {
@@ -632,13 +661,13 @@ function buildValidatorScoped(
                 }
                 else if( kind.baseType && ( kind.baseType.getFlags() & ts.TypeFlags.TemplateLiteral ))
                 {
-                    const regexStr = buildTemplateLiteralRegex( kind.baseType as ts.TemplateLiteralType );
+                    const regexStr = buildTemplateLiteralRegex( kind.baseType as ts.TemplateLiteralType, true, checker );
                     const baseValidator = createTemplateLiteralCheck( regexStr, checker.typeToString( kind.baseType ));
                     result = createConstrainedPrimitiveCheck( kind.baseName, constraints, baseValidator );
                 }
                 else if( kind.baseType && ( kind.baseType.getFlags() & ts.TypeFlags.StringMapping ))
                 {
-                    const baseValidator = createStringMappingCheck( typeSymbolName( kind.baseType ), checker.typeToString( kind.baseType ));
+                    const baseValidator = buildStringMappingValidator( kind.baseType, checker );
                     result = createConstrainedPrimitiveCheck( kind.baseName, constraints, baseValidator );
                 }
                 else
@@ -742,6 +771,10 @@ function buildValidatorScoped(
     {
         result = wrapOptionTransform( createInstanceOfCheck( type.getSymbol()!.name ), 'instance' );
     }
+    else if( resolveAmbientBuiltinName( type ))
+    {
+        result = wrapOptionTransform( createInstanceOfCheck( resolveAmbientBuiltinName( type )! ), 'instance' );
+    }
     else if( flags & ts.TypeFlags.Null ) 
     {
         result = createNullCheck();
@@ -752,7 +785,7 @@ function buildValidatorScoped(
     }
     else if( flags & ts.TypeFlags.StringMapping )
     {
-        result = wrapOptionTransform( createStringMappingCheck( typeSymbolName( type ), checker.typeToString( type )), 'string' );
+        result = wrapOptionTransform( buildStringMappingValidator( type, checker ), 'string' );
     }
     else if( flags & ts.TypeFlags.String ) 
     {
@@ -774,13 +807,13 @@ function buildValidatorScoped(
     {
         result = wrapOptionTransform( createPrimitiveCheck( 'never' ), 'never' );
     }
-    else if( flags & ts.TypeFlags.ESSymbol || flags & ts.TypeFlags.UniqueESSymbol || ( type as any ).intrinsicName === 'symbol' ) 
+    else if( flags & ( ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol )) 
     {
         result = wrapOptionTransform( createPrimitiveCheck( 'symbol' ), 'symbol' );
     }
     else if( flags & ts.TypeFlags.TemplateLiteral ) 
     {
-        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType );
+        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true, checker );
         result = wrapOptionTransform( createTemplateLiteralCheck( regexStr, checker.typeToString( type )), 'string' );
     }
     else if( type.isStringLiteral()) 
@@ -793,7 +826,7 @@ function buildValidatorScoped(
     }
     else if( flags & ts.TypeFlags.BooleanLiteral ) 
     {
-        result = wrapOptionTransform( createLiteralCheck(( type as any ).intrinsicName === 'true' ), 'literal' );
+        result = wrapOptionTransform( createLiteralCheck( getBooleanLiteralValue( type, checker ) === true ), 'literal' );
     }
     else if( flags & ts.TypeFlags.BigIntLiteral ) 
     {
@@ -1002,17 +1035,35 @@ function serializeJsDocForSignature( type: ts.Type, checker: ts.TypeChecker ): s
     return parts.length > 0 ? `@jsdoc(${parts.join( '|' )})` : '';
 }
 
-function stringMappingPattern( kind: string | undefined ): string
+function buildStringMappingValidator( type: ts.Type, checker: ts.TypeChecker ): ts.Expression
 {
-    if( kind === 'Uppercase' ){ return '^[^a-z]*$' }
+    const smType = type as ts.StringMappingType;
+    const mappingName = typeSymbolName( smType );
+    const expected = checker.typeToString( smType );
+    const inner = smType.type;
+    let innerMapping: string | undefined;
+    let innerPattern: string | undefined;
 
-    if( kind === 'Lowercase' ){ return '^[^A-Z]*$' }
+    if( inner )
+    {
+        const innerFlags = typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
 
-    if( kind === 'Capitalize' ){ return '^(?:[^a-z][\\s\\S]*)?$' }
+        if(( innerFlags & ts.TypeFlags.StringMapping ) !== 0 )
+        {
+            innerMapping = typeSymbolName( inner );
+        }
+        else if(( innerFlags & ts.TypeFlags.String ) === 0 )
+        {
+            innerPattern = buildStringMappingRegex( smType, true, checker );
+        }
+    }
 
-    if( kind === 'Uncapitalize' ){ return '^(?:[^A-Z][\\s\\S]*)?$' }
+    return createStringMappingCheck( mappingName, expected, innerMapping, innerPattern );
+}
 
-    return '^[\\s\\S]*$';
+function stringMappingPattern( type: ts.Type, checker: ts.TypeChecker ): string
+{
+    return buildStringMappingRegex( type as ts.StringMappingType, false, checker );
 }
 
 function applyJsDocConstraintsToSchema(
@@ -1020,7 +1071,7 @@ function applyJsDocConstraintsToSchema(
     constraints    : ParsedConstraint[] | undefined,
     checker        : ts.TypeChecker,
     defs           : Record<string, any>,
-    visited        : Map<number, string>,
+    visited        : Map<ts.Type, string>,
     counts         : Map<string, number>,
     circularHashes : Set<string>,
     options?       : JsonSchemaOptions
@@ -1035,19 +1086,19 @@ function applyJsDocConstraintsToSchema(
     applyConstraintsToJsonSchema( schemaObj, filtered, checker, defs, visited, counts, circularHashes, options );
 }
 
-const signatureByType = new WeakMap<object, string>();
+const signatureByType = new WeakMap<ts.Type, string>();
 
-function buildStructuralSignature( type: ts.Type, checker: ts.TypeChecker, visited: Set<number> = new Set()): string
+function buildStructuralSignature( type: ts.Type, checker: ts.TypeChecker, visited: Map<ts.Type, number> = new Map()): string
 {
-    const typeId = ( type as any ).id;
+    const cycleIdx = visited.get( type );
 
-    if( typeId && visited.has( typeId )) { return `[Circular:${typeId}]` }
+    if( cycleIdx !== undefined ){ return `[Circular:${cycleIdx}]` }
 
-    const memo = signatureByType.get( type as object );
+    const memo = signatureByType.get( type );
 
     if( memo !== undefined ){ return memo }
 
-    if( typeId ){ visited.add( typeId ) }
+    visited.set( type, visited.size );
 
     try
     {
@@ -1055,18 +1106,18 @@ function buildStructuralSignature( type: ts.Type, checker: ts.TypeChecker, visit
 
         // A circular marker is only meaningful relative to the ancestors that were on the stack when it
         // was produced, so such a signature cannot be reused elsewhere.
-        if( !signature.includes( '[Circular:' )){ signatureByType.set( type as object, signature ) }
+        if( !signature.includes( '[Circular:' )){ signatureByType.set( type, signature ) }
 
         return signature;
     }
     finally
     {
         // Unwind, so a type appearing as two siblings is not mistaken for a cycle on the second visit.
-        if( typeId ){ visited.delete( typeId ) }
+        visited.delete( type );
     }
 }
 
-function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Set<number> ): string 
+function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Map<ts.Type, number> ): string 
 {
     const flags = type.getFlags();
 
@@ -1086,7 +1137,7 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Set<numbe
 
     if( flags & ts.TypeFlags.BigIntLiteral ) { return `B:${checker.typeToString( type )}` }
 
-    if( flags & ts.TypeFlags.BooleanLiteral ) { return `L:${( type as any ).intrinsicName}` }
+    if( flags & ts.TypeFlags.BooleanLiteral ) { return `L:${getBooleanLiteralValue( type, checker ) === true ? 'true' : 'false'}` }
 
     if( flags & ts.TypeFlags.StringMapping )
     {
@@ -1100,7 +1151,7 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Set<numbe
 
     if( flags & ts.TypeFlags.Number ) { return 'number' }
 
-    if( flags & ts.TypeFlags.Boolean || ( type as any ).intrinsicName === 'boolean' ) { return 'boolean' }
+    if( flags & ts.TypeFlags.Boolean ) { return 'boolean' }
 
     if( flags & ts.TypeFlags.BigInt ) { return 'bigint' }
 
@@ -1116,7 +1167,7 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Set<numbe
 
     if( flags & ts.TypeFlags.NonPrimitive ) { return 'object' }
 
-    if( flags & ts.TypeFlags.ESSymbol || flags & ts.TypeFlags.UniqueESSymbol || ( type as any ).intrinsicName === 'symbol' ) { return 'symbol' }
+    if( flags & ( ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol )) { return 'symbol' }
 
     if( type.getCallSignatures().length > 0 && type.getConstructSignatures().length === 0 )
     {
@@ -1231,6 +1282,13 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Set<numbe
         return symName;
     }
 
+    const ambientBuiltin = resolveAmbientBuiltinName( type );
+
+    if( ambientBuiltin )
+    {
+        return `InstanceOf<${ambientBuiltin}>`;
+    }
+
     const classIdentity = resolveClassIdentity( type );
 
     if( classIdentity )
@@ -1279,17 +1337,17 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Set<numbe
     return 'any';
 }
 
-const hashByType = new WeakMap<object, string>();
+const hashByType = new WeakMap<ts.Type, string>();
 
 export function generateHash( type: ts.Type, checker: ts.TypeChecker ): string 
 {
-    const cached = hashByType.get( type as object );
+    const cached = hashByType.get( type );
 
     if( cached ){ return cached }
 
     const structuralSig = buildStructuralSignature( type, checker );
     const hash = createHash( 'sha256' ).update( structuralSig ).digest( 'hex' ).substring( 0, 16 );
-    hashByType.set( type as object, hash );
+    hashByType.set( type, hash );
 
     return hash;
 }
@@ -1332,17 +1390,17 @@ export function objectToAst( val: any ): ts.Expression
 
 interface IComplexityWalk
 {
-    visited      : Set<number>
+    visited      : Set<ts.Type>
     /** Counted rather than flagged, so one cyclic subtree does not block caching of later siblings. */
     circularHits : number
 }
 
-const complexityByType = new WeakMap<object, number>();
+const complexityByType = new WeakMap<ts.Type, number>();
 
 export function getTypeComplexity(
-    type: ts.Type,
-    checker: ts.TypeChecker,
-    visited: Set<number>
+    type    : ts.Type,
+    checker : ts.TypeChecker,
+    visited : Set<ts.Type> = new Set()
 ): number 
 {
     return complexityOf( type, checker, { visited, circularHits : 0 });
@@ -1350,20 +1408,18 @@ export function getTypeComplexity(
 
 function complexityOf( type: ts.Type, checker: ts.TypeChecker, walk: IComplexityWalk ): number
 {
-    const typeId = ( type as any ).id;
-
-    if( typeId && walk.visited.has( typeId )) 
+    if( walk.visited.has( type )) 
     {
         walk.circularHits++;
 
         return 1;
     }
 
-    const memo = complexityByType.get( type as object );
+    const memo = complexityByType.get( type );
 
     if( memo !== undefined ){ return memo }
 
-    if( typeId ) { walk.visited.add( typeId ) }
+    walk.visited.add( type );
 
     const hits = walk.circularHits;
 
@@ -1423,37 +1479,35 @@ function complexityOf( type: ts.Type, checker: ts.TypeChecker, walk: IComplexity
         }
 
         // Only an acyclic subtree has a complexity independent of the path that reached it.
-        if( typeId && walk.circularHits === hits ) { complexityByType.set( type as object, complexity ) }
+        if( walk.circularHits === hits ){ complexityByType.set( type, complexity ) }
 
         return complexity;
     }
     finally
     {
-        if( typeId ) { walk.visited.delete( typeId ) }
+        walk.visited.delete( type );
     }
 }
 
 export function preScanType(
-    type: ts.Type,
-    checker: ts.TypeChecker,
-    counts: Map<string, number>,
-    circularHashes: Set<string>,
-    visited: Set<number>
+    type           : ts.Type,
+    checker        : ts.TypeChecker,
+    counts         : Map<string, number>,
+    circularHashes : Set<string>,
+    visited        : Set<ts.Type> = new Set()
 ) 
 {
     const flags = type.getFlags();
-    const typeId = ( type as any ).id;
 
-    if( !typeId ) { return }
-
-    if( visited.has( typeId )) 
+    if( visited.has( type )) 
     {
         const hash = generateHash( type, checker );
         circularHashes.add( hash );
 
         return;
     }
-    visited.add( typeId );
+
+    visited.add( type );
 
     const isUnion = !( flags & ts.TypeFlags.Boolean ) && ((( flags & ts.TypeFlags.Union ) !== 0 || type.isUnion()) && ( type as any ).types ) ? true : false;
     const isIntersection = ((( flags & ts.TypeFlags.Intersection ) !== 0 || type.isIntersection()) && ( type as any ).types ) ? true : false;
@@ -1506,7 +1560,8 @@ export function preScanType(
             name !== 'Date' && name !== 'URL' && name !== 'RegExp' && name !== 'Promise' && name !== 'Function' &&
             name !== 'File' && name !== 'Blob' &&
             type.getCallSignatures().length === 0 && type.getConstructSignatures().length === 0 &&
-            ( !name || !BUFFER_LIKE.has( name ))
+            ( !name || !BUFFER_LIKE.has( name )) &&
+            resolveAmbientBuiltinName( type ) === undefined
         ) 
         {
             const hash = generateHash( type, checker );
@@ -1537,7 +1592,7 @@ export function preScanType(
         }
     }
 
-    visited.delete( typeId );
+    visited.delete( type );
 }
 
 export type JsonSchemaTarget = 'draft-07' | 'draft-2020-12' | 'openapi-3.0' | 'openapi-3.1';
@@ -1706,10 +1761,10 @@ export function buildJsonSchema( type: ts.Type, checker: ts.TypeChecker, options
     assertNotTypeParameter( type );
 
     const defs: Record<string, any> = {};
-    const visited = new Map<number, string>();
+    const visited = new Map<ts.Type, string>();
     const counts = new Map<string, number>();
     const circularHashes = new Set<string>();
-    preScanType( type, checker, counts, circularHashes, new Set<number>());
+    preScanType( type, checker, counts, circularHashes, new Set<ts.Type>());
 
     const rootSchema = buildJsonSchemaInternal( type, checker, defs, visited, counts, circularHashes, options );
     let result: JsonSchema;
@@ -1748,7 +1803,7 @@ function buildJsonSchemaInternal(
     type           : ts.Type,
     checker        : ts.TypeChecker,
     defs           : Record<string, any>,
-    visited        : Map<number, string>,
+    visited        : Map<ts.Type, string>,
     counts         : Map<string, number>,
     circularHashes : Set<string>,
     options?       : JsonSchemaOptions
@@ -1770,7 +1825,7 @@ function buildJsonSchemaRaw(
     type           : ts.Type,
     checker        : ts.TypeChecker,
     defs           : Record<string, any>,
-    visited        : Map<number, string>,
+    visited        : Map<ts.Type, string>,
     counts         : Map<string, number>,
     circularHashes : Set<string>,
     options?       : JsonSchemaOptions
@@ -1779,11 +1834,10 @@ function buildJsonSchemaRaw(
     assertNotTypeParameter( type );
 
     const flags = type.getFlags();
-    const typeId = ( type as any ).id;
 
-    if( typeId && visited.has( typeId )) 
+    if( visited.has( type )) 
     {
-        return { $ref : `#/$defs/${visited.get( typeId )}` };
+        return { $ref : `#/$defs/${visited.get( type )}` };
     }
 
     const isUnion = !( flags & ts.TypeFlags.Boolean ) && ((( flags & ts.TypeFlags.Union ) !== 0 || type.isUnion()) && ( type as any ).types ) ? true : false;
@@ -1803,7 +1857,7 @@ function buildJsonSchemaRaw(
                 return { $ref : `#/$defs/${unionDefName}` };
             }
 
-            if( typeId ){ visited.set( typeId, unionDefName ) }
+            visited.set( type, unionDefName );
         }
 
         const types = ( type as ts.UnionType ).types;
@@ -1840,7 +1894,7 @@ function buildJsonSchemaRaw(
 
         if( isCircularUnion )
         {
-            if( typeId ){ visited.delete( typeId ) }
+            visited.delete( type );
 
             const typeJsDoc = extractTypeJsDocInfo( type, checker );
             applyJsDocConstraintsToSchema( unionSchema, typeJsDoc.constraints, checker, defs, visited, counts, circularHashes, options );
@@ -1955,14 +2009,14 @@ function buildJsonSchemaRaw(
             {
                 baseSchema = {
                     type    : 'string',
-                    pattern : buildTemplateLiteralRegex( sub as ts.TemplateLiteralType )
+                    pattern : buildTemplateLiteralRegex( sub as ts.TemplateLiteralType, false, checker )
                 };
             }
             else if( sFlags & ts.TypeFlags.StringMapping )
             {
                 baseSchema = {
                     type    : 'string',
-                    pattern : stringMappingPattern( typeSymbolName( sub ))
+                    pattern : stringMappingPattern( sub, checker )
                 };
             }
             else if( sFlags & ts.TypeFlags.String ) 
@@ -1977,7 +2031,7 @@ function buildJsonSchemaRaw(
             {
                 baseSchema = { 'x-typescript-type' : 'bigint' };
             }
-            else if( sFlags & ts.TypeFlags.Boolean || ( sub as any ).intrinsicName === 'boolean' ) 
+            else if( sFlags & ts.TypeFlags.Boolean ) 
             {
                 baseSchema = { type : 'boolean' };
             }
@@ -2076,6 +2130,13 @@ function buildJsonSchemaRaw(
         {
             return { 'x-typescript-type' : typedName };
         }
+
+        const ambientName = resolveAmbientBuiltinName( type );
+
+        if( ambientName )
+        {
+            return { 'x-typescript-type' : ambientName };
+        }
     }
 
     if( type.getSymbol()?.name === 'Set' || type.getSymbol()?.name === 'ReadonlySet' ) 
@@ -2119,7 +2180,7 @@ function buildJsonSchemaRaw(
     {
         return {
             type    : 'string',
-            pattern : buildTemplateLiteralRegex( type as ts.TemplateLiteralType )
+            pattern : buildTemplateLiteralRegex( type as ts.TemplateLiteralType, false, checker )
         };
     }
 
@@ -2127,7 +2188,7 @@ function buildJsonSchemaRaw(
     {
         return {
             type    : 'string',
-            pattern : stringMappingPattern( typeSymbolName( type ))
+            pattern : stringMappingPattern( type, checker )
         };
     }
 
@@ -2146,7 +2207,7 @@ function buildJsonSchemaRaw(
         return { 'x-typescript-type' : 'bigint' };
     }
 
-    if( flags & ts.TypeFlags.Boolean || ( type as any ).intrinsicName === 'boolean' ) 
+    if( flags & ts.TypeFlags.Boolean ) 
     {
         return { type : 'boolean' };
     }
@@ -2168,7 +2229,7 @@ function buildJsonSchemaRaw(
 
     if( flags & ts.TypeFlags.BooleanLiteral ) 
     {
-        return { type : 'boolean', const : ( type as any ).intrinsicName === 'true' };
+        return { type : 'boolean', const : getBooleanLiteralValue( type, checker ) === true };
     }
 
     if( isNativeEnumType( type ))
@@ -2211,7 +2272,7 @@ function buildJsonSchemaRaw(
                 return { $ref : `#/$defs/${tupleDefName}` };
             }
 
-            if( typeId ){ visited.set( typeId, tupleDefName ) }
+            visited.set( type, tupleDefName );
         }
 
         const { typeArgs : elementTypes, elementFlags, hasRest, fixedCount, minItems, restType, suffixTypes } = inspectTupleType( type, checker );
@@ -2284,7 +2345,7 @@ function buildJsonSchemaRaw(
 
         if( isCircularTuple )
         {
-            if( typeId ){ visited.delete( typeId ) }
+            visited.delete( type );
 
             const typeJsDoc = extractTypeJsDocInfo( type, checker );
             applyJsDocConstraintsToSchema( tupleSchema, typeJsDoc.constraints, checker, defs, visited, counts, circularHashes, options );
@@ -2321,12 +2382,12 @@ function buildJsonSchemaRaw(
             return { $ref : `#/$defs/${defName}` };
         }
 
-        if( typeId && visited.has( typeId )) 
+        if( visited.has( type )) 
         {
             return { $ref : `#/$defs/${defName}` };
         }
 
-        if( typeId ) { visited.set( typeId, defName ) }
+        visited.set( type, defName );
 
         const properties: Record<string, any> = {};
         const required: string[] = [];
@@ -2419,11 +2480,11 @@ function buildJsonSchemaRaw(
             );
         }
 
-        if( typeId ) { visited.delete( typeId ) }
+        visited.delete( type );
 
         const isCircular = circularHashes.has( typeHash );
         const refCount = counts.get( typeHash ) || 0;
-        const complexity = getTypeComplexity( type, checker, new Set<number>());
+        const complexity = getTypeComplexity( type, checker, new Set<ts.Type>());
         const score = refCount * complexity;
 
         if( isCircular || score >= 128 ) 

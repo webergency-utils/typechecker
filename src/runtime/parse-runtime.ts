@@ -1,5 +1,7 @@
 import {
     validators,
+    report,
+    runWithAsyncValidationCollector,
     isMultipleOfNumber,
     hasUniqueItems,
     isPlainObject,
@@ -10,11 +12,14 @@ import {
     MAX_BRACKET_KEYS,
     splitHeaderList,
     formatConstraintMessage,
+    redactSecretText,
     isMinDateValid,
     isMaxDateValid,
     splitStringValue,
     type CoercionKind,
+    type IValidation,
     type StandardSchemaV1,
+    type ValidationContext,
     type ValidationMode,
     type UnionResolution
 } from './validators.js';
@@ -54,15 +59,52 @@ export type ParseSource = 'json' | 'query' | 'string' | 'formData' | 'headers';
 
 export type ParseInput = string | FormDataLike | HeadersInput;
 
+let parseUnionProbeDepth = 0;
+
+const PARSE_ERROR_BRAND = Symbol.for( '@webergency-utils/typechecker:ParseError' );
+
 export class ParseError extends Error
 {
+    public readonly [PARSE_ERROR_BRAND] = true;
     public readonly path : string;
 
     public constructor( path: string, message: string )
     {
-        super( path ? `Parse error at "${path}": ${message}` : `Parse error: ${message}` );
+        const msg = path ? `Parse error at "${path}": ${message}` : `Parse error: ${message}`;
+
+        if( parseUnionProbeDepth > 0 )
+        {
+            const prevLimit = Error.stackTraceLimit;
+            Error.stackTraceLimit = 0;
+
+            try
+            {
+                super( msg );
+            }
+            finally
+            {
+                Error.stackTraceLimit = prevLimit;
+            }
+        }
+        else
+        {
+            super( msg );
+        }
+
         this.name = 'ParseError';
         this.path = path;
+    }
+
+    public static [Symbol.hasInstance]( instance: unknown ): boolean
+    {
+        if( this !== ParseError )
+        {
+            return Function.prototype[Symbol.hasInstance].call( this, instance );
+        }
+
+        return typeof instance === 'object' &&
+            instance !== null &&
+            ( instance as Record<symbol, unknown> )[PARSE_ERROR_BRAND] === true;
     }
 }
 
@@ -104,6 +146,49 @@ export function safeParse<T>(
             error   : new ParseError( '', e instanceof Error ? e.message : String( e ))
         };
     }
+}
+
+export async function parseAsync<T>(
+    parserFn : ( input: any, options?: any ) => T | Promise<T>,
+    input    : unknown,
+    options? : any
+): Promise<IValidation<T>>
+{
+    const ctx: ValidationContext =
+    {
+        success : true,
+        errors  : [],
+        mode    : 'strict'
+    };
+    const pending: Promise<void>[] = [];
+    let data: T;
+
+    try
+    {
+        data = await runWithAsyncValidationCollector( ctx, pending, () => parserFn( input, options ));
+    }
+    catch( e )
+    {
+        if( e instanceof ParseError )
+        {
+            report( ctx, e.path, parseErrorCode( e ), input );
+        }
+        else
+        {
+            report( ctx, '', e instanceof Error ? e.message : String( e ), input );
+        }
+
+        return { success : false, errors : ctx.errors };
+    }
+
+    if( pending.length > 0 )
+    {
+        await Promise.all( pending );
+    }
+
+    if( !ctx.success ){ return { success : false, errors : ctx.errors } }
+
+    return { success : true, errors : [], data };
 }
 
 function parseErrorCode( err: ParseError ): string
@@ -155,31 +240,16 @@ export function expectArray( v: any, path: string ): any[]
 
 export function expectFile( v: any, path: string ): File
 {
-    if( !( v instanceof File )){ throw new ParseError( path, 'Type<File>' ) }
+    if( typeof File === 'undefined' || !( v instanceof File )){ throw new ParseError( path, 'Type<File>' ) }
 
     return v;
 }
 
 export function expectBlob( v: any, path: string ): Blob
 {
-    if( !( v instanceof Blob )){ throw new ParseError( path, 'Type<Blob>' ) }
+    if( typeof Blob === 'undefined' || !( v instanceof Blob )){ throw new ParseError( path, 'Type<Blob>' ) }
 
     return v;
-}
-
-function redactSecretText( text: string, rawVal: any ): string
-{
-    if( typeof rawVal !== 'string' || rawVal.length === 0 ){ return text }
-
-    let out = text.includes( rawVal ) ? text.split( rawVal ).join( '[REDACTED]' ) : text;
-    const trimmed = rawVal.trim();
-
-    if( trimmed.length > 0 && out.includes( trimmed ))
-    {
-        out = out.split( trimmed ).join( '[REDACTED]' );
-    }
-
-    return out;
 }
 
 let parseSecretDepth = 0;
@@ -248,7 +318,9 @@ export function createParseProbeContext(): ParseProbeContext
 export function runWithParseProbeContext<T>( ctx: ParseProbeContext, fn: () => T ): T
 {
     const prev = parseProbeStack;
+    const prevDepth = parseUnionProbeDepth;
     parseProbeStack = ctx.stack;
+    parseUnionProbeDepth = 0;
 
     try
     {
@@ -257,6 +329,7 @@ export function runWithParseProbeContext<T>( ctx: ParseProbeContext, fn: () => T
     finally
     {
         parseProbeStack = prev;
+        parseUnionProbeDepth = prevDepth;
     }
 }
 
@@ -279,24 +352,14 @@ export function recordParseObjectStats( stripped: number, matched: number, ctx?:
     }
 }
 
-let parseUnionProbeDepth = 0;
-let savedParseStackTraceLimit = 10;
-
 function enterParseUnionProbe(): void
 {
-    if( parseUnionProbeDepth++ === 0 )
-    {
-        savedParseStackTraceLimit = Error.stackTraceLimit;
-        Error.stackTraceLimit = 0;
-    }
+    parseUnionProbeDepth++;
 }
 
 function exitParseUnionProbe(): void
 {
-    if( --parseUnionProbeDepth === 0 )
-    {
-        Error.stackTraceLimit = savedParseStackTraceLimit;
-    }
+    parseUnionProbeDepth--;
 }
 
 export function parseUnion(
@@ -750,6 +813,24 @@ function decodeStrictBase64( val: string, path: string, typeName: string ): Uint
     return out;
 }
 
+const ALLOWED_PARSE_BINARY_TYPES = new Set([
+    'ArrayBuffer',
+    'SharedArrayBuffer',
+    'DataView',
+    'Uint8Array',
+    'Uint8ClampedArray',
+    'Uint16Array',
+    'Uint32Array',
+    'Int8Array',
+    'Int16Array',
+    'Int32Array',
+    'Float16Array',
+    'Float32Array',
+    'Float64Array',
+    'BigInt64Array',
+    'BigUint64Array'
+]);
+
 export function coerceBuffer( val: any, path: string ): Buffer
 {
     const hasBuffer = typeof Buffer !== 'undefined';
@@ -786,6 +867,11 @@ export function coerceBuffer( val: any, path: string ): Buffer
 export function coerceTypedArray( val: any, path: string, typeName: string ): any
 {
     if( typeName === 'Buffer' ){ return coerceBuffer( val, path ) }
+
+    if( !ALLOWED_PARSE_BINARY_TYPES.has( typeName ))
+    {
+        throw new ParseError( path, `Type<${typeName}>` );
+    }
 
     const ctor = ( globalThis as any )[typeName];
 
@@ -829,7 +915,7 @@ export function coerceTypedArray( val: any, path: string, typeName: string ): an
 
     if( typeName === 'SharedArrayBuffer' )
     {
-        const sab = new SharedArrayBuffer( bytes.byteLength );
+        const sab = new ctor( bytes.byteLength );
         new Uint8Array( sab ).set( bytes );
 
         return sab;
@@ -995,25 +1081,48 @@ export function applyParseConstraints(
 ): any
 {
     let v = val;
-    const defaultC: ParseConstraint[] = [];
-    const transforms: ParseConstraint[] = [];
-    const messageC: ParseConstraint[] = [];
-    const remaining: ParseConstraint[] = [];
+    let hasDefault = false;
+    let defaultVal: any;
+    let hasTransforms = false;
+    let defaultMsg: string | undefined;
+    let hasRemaining = false;
 
-    for( const c of constraints )
+    for( let i = 0; i < constraints.length; i++ )
     {
-        if( c.type === 'default' ){ defaultC.push( c ) }
-        else if( c.type === 'transform' || c.type === 'transform_split' ){ transforms.push( c ) }
-        else if( c.type === 'message' ){ messageC.push( c ) }
-        else { remaining.push( c ) }
+        const c = constraints[i];
+
+        if( c.type === 'default' )
+        {
+            if( !hasDefault )
+            {
+                hasDefault = true;
+                defaultVal = c.value;
+            }
+        }
+        else if( c.type === 'transform' || c.type === 'transform_split' )
+        {
+            hasTransforms = true;
+        }
+        else if( c.type === 'message' )
+        {
+            if( defaultMsg === undefined ){ defaultMsg = c.value }
+        }
+        else
+        {
+            hasRemaining = true;
+        }
     }
 
-    if( v === undefined && defaultC.length > 0 ){ v = defaultC[0].value }
+    if( v === undefined && hasDefault ){ v = defaultVal }
 
-    if( v !== undefined && v !== null )
+    if( hasTransforms && v !== undefined && v !== null )
     {
-        for( const tc of transforms )
+        for( let i = 0; i < constraints.length; i++ )
         {
+            const tc = constraints[i];
+
+            if( tc.type !== 'transform' && tc.type !== 'transform_split' ){ continue }
+
             if( tc.type === 'transform_split' )
             {
                 v = splitStringValue( v, typeof tc.value === 'string' ? tc.value : ',' );
@@ -1031,13 +1140,20 @@ export function applyParseConstraints(
         }
     }
 
-    if( v === undefined || v === null || remaining.length === 0 ){ return v }
+    if( v === undefined || v === null || !hasRemaining ){ return v }
 
     // Lazy import path via globalThis validators on runtime ns — callers pass validators through closure in generated code.
     // Here we implement the common checks directly to avoid circular imports.
-    for( const c of remaining )
+    for( let i = 0; i < constraints.length; i++ )
     {
-        const msg = c.message || messageC[0]?.value;
+        const c = constraints[i];
+
+        if( c.type === 'default' || c.type === 'transform' || c.type === 'transform_split' || c.type === 'message' )
+        {
+            continue;
+        }
+
+        const msg = c.message || defaultMsg;
 
         if( c.type === 'minLength' )
         {

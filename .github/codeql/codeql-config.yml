@@ -5,9 +5,13 @@ paths-ignore:
   - 'tests/**'
   - 'src/tests/**'
 
-# Compile-time generators embed TypeScript type-checker data into string
-# templates via JSON.stringify. Inputs are build-time types, not runtime
-# request data — full AST rewrite is out of scope; suppress this query.
+# Compile-time generators (src/engine/**) embed TypeScript type-checker data into
+# string templates via JSON.stringify. Inputs are build-time types, not runtime
+# request data — full AST rewrite is out of scope. GitHub CodeQL `query-filters`
+# does not support per-path scoping (and adding src/engine/** to `paths-ignore`
+# would disable all other CodeQL security queries on the compiler engine), so this
+# query is excluded at config level. Runtime modules (src/runtime/**) do not use
+# eval / new Function or dynamic code generation.
 query-filters:
   - exclude:
       id: js/bad-code-sanitization

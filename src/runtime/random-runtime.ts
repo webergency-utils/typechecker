@@ -1,4 +1,4 @@
-import { hasUniqueItems } from './validators.js';
+import { createUniqueItemSet } from './validators.js';
 import { setSafeProp } from './clone-runtime.js';
 export { setSafeProp };
 
@@ -255,6 +255,46 @@ function pad2( n: number ): string
 const CROCKFORD32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const LOWER_ALPHANUM = '0123456789abcdefghijklmnopqrstuvwxyz';
 const JWT_HEADER_B64 = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9';
+const MAX_PATTERN_REPEAT = 64;
+const MAX_PATTERN_DEPTH = 32;
+
+const ALLOWED_BINARY_TYPES = new Set([
+    'ArrayBuffer',
+    'SharedArrayBuffer',
+    'DataView',
+    'Uint8Array',
+    'Uint8ClampedArray',
+    'Uint16Array',
+    'Uint32Array',
+    'Int8Array',
+    'Int16Array',
+    'Int32Array',
+    'Float16Array',
+    'Float32Array',
+    'Float64Array',
+    'BigInt64Array',
+    'BigUint64Array'
+]);
+
+function encodeBase64( str: string ): string
+{
+    if( typeof Buffer !== 'undefined' )
+    {
+        return Buffer.from( str ).toString( 'base64' );
+    }
+
+    return btoa( str );
+}
+
+function encodeBase64Url( str: string ): string
+{
+    if( typeof Buffer !== 'undefined' )
+    {
+        return Buffer.from( str ).toString( 'base64url' );
+    }
+
+    return btoa( str ).replace( /\+/g, '-' ).replace( /\//g, '_' ).replace( /=+$/, '' );
+}
 
 export function randFormat( rng: Rng, fmt: string ): string
 {
@@ -270,15 +310,15 @@ export function randFormat( rng: Rng, fmt: string ): string
             return `${randChars( rng, LOWER_ALPHA, 1 )}${randChars( rng, LOWER_ALPHANUM, 23 )}`;
         case 'jwt':
         {
-            const payload = Buffer.from( `{"sub":"${n}"}` ).toString( 'base64url' );
-            const sig = Buffer.from( randChars( rng, ALPHANUM, 12 )).toString( 'base64url' );
+            const payload = encodeBase64Url( `{"sub":"${n}"}` );
+            const sig = encodeBase64Url( randChars( rng, ALPHANUM, 12 ));
 
             return `${JWT_HEADER_B64}.${payload}.${sig}`;
         }
         case 'semver':
             return `${randInt( rng, 0, 9 )}.${randInt( rng, 0, 20 )}.${randInt( rng, 0, 50 )}`;
         case 'base64url':
-            return Buffer.from( randChars( rng, ALPHANUM, 9 )).toString( 'base64url' );
+            return encodeBase64Url( randChars( rng, ALPHANUM, 9 ));
         case 'email':
         case 'idn-email':
             return `${randChars( rng, LOWER_ALPHA, 5 )}${n}@example.com`;
@@ -316,7 +356,7 @@ export function randFormat( rng: Rng, fmt: string ): string
         case 'duration':
             return `P${randInt( rng, 1, 9 )}DT${randInt( rng, 1, 23 )}H`;
         case 'byte':
-            return Buffer.from( randChars( rng, ALPHANUM, 6 )).toString( 'base64' );
+            return encodeBase64( randChars( rng, ALPHANUM, 6 ));
         case 'objectId':
             return randChars( rng, HEX, 24 );
         case 'regex':
@@ -478,13 +518,15 @@ function readQuantifier( src: string, idx: number ): [ number, number, number ]
     return [ min, Math.max( min, max ), next ];
 }
 
-export function randFromPattern( rng: Rng, pattern: string ): string
+export function randFromPattern( rng: Rng, pattern: string, depth: number = 0 ): string
 {
+    if( depth > MAX_PATTERN_DEPTH ){ return '' }
+
     const branches = splitTopLevelAlternation( pattern );
 
     if( branches.length > 1 )
     {
-        return randFromPattern( rng, branches[randInt( rng, 0, branches.length - 1 )]);
+        return randFromPattern( rng, branches[randInt( rng, 0, branches.length - 1 )], depth + 1 );
     }
 
     const src = branches[0];
@@ -505,11 +547,11 @@ export function randFromPattern( rng: Rng, pattern: string ): string
 
         if( ch === '(' )
         {
-            let depth = 1;
+            let parenDepth = 1;
             let inClass = false;
             let end = i + 1;
 
-            while( end < src.length && depth > 0 )
+            while( end < src.length && parenDepth > 0 )
             {
                 const c = src.charAt( end );
 
@@ -520,16 +562,21 @@ export function randFromPattern( rng: Rng, pattern: string ): string
                     if( c === ']' ){ inClass = false }
                 }
                 else if( c === '[' ){ inClass = true }
-                else if( c === '(' ){ depth++ }
-                else if( c === ')' ){ depth-- }
+                else if( c === '(' ){ parenDepth++ }
+                else if( c === ')' ){ parenDepth-- }
 
                 end++;
             }
 
-            let inner = src.slice( i + 1, end - 1 );
+            let inner = parenDepth === 0 ? src.slice( i + 1, end - 1 ) : src.slice( i + 1, end );
             i = end;
 
-            if( inner.startsWith( '?=' ) || inner.startsWith( '?!' ))
+            if(
+                inner.startsWith( '?=' ) ||
+                inner.startsWith( '?!' ) ||
+                inner.startsWith( '?<=' ) ||
+                inner.startsWith( '?<!' )
+            )
             {
                 continue;
             }
@@ -538,9 +585,15 @@ export function randFromPattern( rng: Rng, pattern: string ): string
             {
                 inner = inner.slice( 2 );
             }
+            else if( inner.startsWith( '?<' ))
+            {
+                const gt = inner.indexOf( '>' );
+
+                if( gt !== -1 ){ inner = inner.slice( gt + 1 ) }
+            }
 
             const groupBody = inner;
-            unitGen = () => randFromPattern( rng, groupBody );
+            unitGen = () => randFromPattern( rng, groupBody, depth + 1 );
         }
         else if( ch === '[' )
         {
@@ -597,7 +650,9 @@ export function randFromPattern( rng: Rng, pattern: string ): string
 
         const [ qMin, qMax, nextIdx ] = readQuantifier( src, i );
         i = nextIdx;
-        const count = randInt( rng, qMin, Math.min( qMax, qMin + 8 ));
+        const cappedMin = Math.min( qMin, MAX_PATTERN_REPEAT );
+        const cappedMax = Math.min( Math.max( cappedMin, qMax ), cappedMin + 8, MAX_PATTERN_REPEAT );
+        const count = randInt( rng, cappedMin, cappedMax );
 
         for( let k = 0; k < count; k++ )
         {
@@ -686,6 +741,7 @@ export function randArray<T>(
     const maxItems = opts?.maxItems ?? Math.max( minItems + 2, 3 );
     const targetLen = randInt( rng, minItems, Math.max( minItems, maxItems ));
     const out: T[] = [];
+    const uniqueTracker = opts?.unique ? createUniqueItemSet() : undefined;
 
     if( opts?.containsGen )
     {
@@ -696,7 +752,14 @@ export function randArray<T>(
 
         for( let i = 0; i < cCount && out.length < targetLen; i++ )
         {
-            out.push( opts.containsGen( rng ));
+            const elem = opts.containsGen( rng );
+
+            if( uniqueTracker )
+            {
+                uniqueTracker.add( elem );
+            }
+
+            out.push( elem );
         }
     }
 
@@ -704,22 +767,20 @@ export function randArray<T>(
     {
         const candidate = itemGen( rng );
 
-        if( opts?.unique )
+        if( uniqueTracker )
         {
             let accepted = false;
 
             for( let attempt = 0; attempt < 32; attempt++ )
             {
                 const item = attempt === 0 ? candidate : itemGen( rng );
-                out.push( item );
 
-                if( hasUniqueItems( out ))
+                if( uniqueTracker.add( item ))
                 {
+                    out.push( item );
                     accepted = true;
                     break;
                 }
-
-                out.pop();
             }
 
             if( !accepted ){ break }
@@ -795,8 +856,9 @@ export function randRecord<V>(
     const target = randInt( rng, effMin, effMax );
     let count = currentCount;
     let attempts = 0;
+    const limit = Math.max(( target - currentCount ) * 16, 64 );
 
-    while( count < target && attempts < 64 )
+    while( count < target && attempts < limit )
     {
         const k = keyGen( rng );
         attempts++;
@@ -833,7 +895,7 @@ export function randRegExp( rng: Rng ): RegExp
 
 export function randBuffer( rng: Rng ): Buffer
 {
-    const buf = Buffer.alloc( 8 );
+    const buf = typeof Buffer !== 'undefined' ? Buffer.alloc( 8 ) : ( new Uint8Array( 8 ) as unknown as Buffer );
 
     for( let i = 0; i < 8; i++ )
     {
@@ -845,6 +907,11 @@ export function randBuffer( rng: Rng ): Buffer
 
 export function randBinary( rng: Rng, typeName: string ): any
 {
+    if( !ALLOWED_BINARY_TYPES.has( typeName ))
+    {
+        throw new Error( `Unsupported binary type: ${typeName}` );
+    }
+
     const ab = new ArrayBuffer( 8 );
     const u8 = new Uint8Array( ab );
 
@@ -857,6 +924,11 @@ export function randBinary( rng: Rng, typeName: string ): any
 
     if( typeName === 'SharedArrayBuffer' )
     {
+        if( typeof SharedArrayBuffer === 'undefined' )
+        {
+            throw new Error( 'SharedArrayBuffer is not available in this runtime' );
+        }
+
         const sab = new SharedArrayBuffer( 8 );
         new Uint8Array( sab ).set( u8 );
 
@@ -867,16 +939,31 @@ export function randBinary( rng: Rng, typeName: string ): any
 
     const ctor = ( globalThis as any )[typeName];
 
+    if( typeof ctor !== 'function' )
+    {
+        throw new Error( `Binary type ${typeName} is not available in this runtime` );
+    }
+
     return new ctor( ab );
 }
 
 export function randBlob( rng: Rng ): Blob
 {
+    if( typeof Blob === 'undefined' )
+    {
+        throw new Error( 'Blob is not available in this runtime' );
+    }
+
     return new Blob([ randChars( rng, ALPHANUM, 8 ) ], { type : 'text/plain' });
 }
 
 export function randFile( rng: Rng ): File
 {
+    if( typeof File === 'undefined' )
+    {
+        throw new Error( 'File is not available in this runtime' );
+    }
+
     return new File(
         [ randChars( rng, ALPHANUM, 8 ) ],
         `file-${randInt( rng, 100, 999 )}.txt`,

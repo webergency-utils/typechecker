@@ -48,9 +48,16 @@ export function cloneRegExp( val: RegExp ): RegExp
     return out;
 }
 
+const MAX_CLONE_DEPTH = 128;
+
 export function cloneBuffer( val: Buffer ): Buffer
 {
-    return Buffer.from( val );
+    if( typeof Buffer !== 'undefined' )
+    {
+        return Buffer.from( val );
+    }
+
+    return new Uint8Array( val ) as unknown as Buffer;
 }
 
 export function cloneBinary( val: any, typeName: string ): any
@@ -62,6 +69,11 @@ export function cloneBinary( val: any, typeName: string ): any
 
     if( typeName === 'SharedArrayBuffer' )
     {
+        if( typeof SharedArrayBuffer === 'undefined' )
+        {
+            throw new Error( 'SharedArrayBuffer is not available in this runtime' );
+        }
+
         const out = new SharedArrayBuffer(( val as SharedArrayBuffer ).byteLength );
         new Uint8Array( out ).set( new Uint8Array( val as SharedArrayBuffer ));
 
@@ -85,6 +97,11 @@ export function cloneBlob( val: Blob ): Blob
 
 export function cloneFile( val: File ): File
 {
+    if( typeof File === 'undefined' )
+    {
+        throw new Error( 'File is not available in this runtime' );
+    }
+
     return new File(
         [ val.slice( 0, val.size, val.type ) ],
         val.name,
@@ -123,28 +140,38 @@ export function cloneMap<K, V>(
 export function cloneClassInstance<T extends object>(
     val             : T,
     cloneKnownProps : ( src: any, dst: any ) => void,
-    knownKeys       : ReadonlySet<string>
+    knownKeys       : ReadonlySet<string>,
+    seen?           : WeakMap<object, any>
 ): T
 {
+    if( seen?.has( val )){ return seen.get( val ) }
+
+    const map = seen ?? new WeakMap<object, any>();
     const dst = Object.create( Object.getPrototypeOf( val ));
+    map.set( val, dst );
     cloneKnownProps( val, dst );
 
     for( const k of Object.keys( val ))
     {
         if( !knownKeys.has( k ))
         {
-            setSafeProp( dst, k, cloneAny(( val as any )[k]));
+            setSafeProp( dst, k, cloneAny(( val as any )[k], map ));
         }
     }
 
     return dst;
 }
 
-export function cloneAny( val: any, seen?: WeakMap<object, any> ): any
+export function cloneAny( val: any, seen?: WeakMap<object, any>, depth: number = 0 ): any
 {
     if( val === null || typeof val !== 'object' ){ return val }
 
     if( seen?.has( val )){ return seen.get( val ) }
+
+    if( depth > MAX_CLONE_DEPTH )
+    {
+        throw new Error( 'Maximum recursion depth exceeded during clone' );
+    }
 
     if( val instanceof Date ){ return cloneDate( val ) }
 
@@ -152,15 +179,15 @@ export function cloneAny( val: any, seen?: WeakMap<object, any> ): any
 
     if( val instanceof RegExp ){ return cloneRegExp( val ) }
 
-    if( val instanceof File ){ return cloneFile( val ) }
+    if( typeof File !== 'undefined' && val instanceof File ){ return cloneFile( val ) }
 
-    if( val instanceof Blob ){ return cloneBlob( val ) }
+    if( typeof Blob !== 'undefined' && val instanceof Blob ){ return cloneBlob( val ) }
 
-    if( Buffer.isBuffer( val )){ return cloneBuffer( val ) }
+    if( typeof Buffer !== 'undefined' && typeof Buffer.isBuffer === 'function' && Buffer.isBuffer( val )){ return cloneBuffer( val ) }
 
     if( val instanceof ArrayBuffer ){ return cloneBinary( val, 'ArrayBuffer' ) }
 
-    if( val instanceof SharedArrayBuffer ){ return cloneBinary( val, 'SharedArrayBuffer' ) }
+    if( typeof SharedArrayBuffer !== 'undefined' && val instanceof SharedArrayBuffer ){ return cloneBinary( val, 'SharedArrayBuffer' ) }
 
     if( val instanceof DataView ){ return cloneBinary( val, 'DataView' ) }
 
@@ -170,12 +197,31 @@ export function cloneAny( val: any, seen?: WeakMap<object, any> ): any
 
     if( Array.isArray( val ))
     {
-        const out = new Array( val.length );
+        const out: any[] = [];
+        out.length = val.length;
         map.set( val, out );
 
-        for( let i = 0; i < val.length; i++ )
+        if( val.length > 4096 )
         {
-            out[i] = cloneAny( val[i], map );
+            for( const k of Object.keys( val ))
+            {
+                const idx = Number( k );
+
+                if( Number.isInteger( idx ) && idx >= 0 )
+                {
+                    out[idx] = cloneAny( val[idx], map, depth + 1 );
+                }
+            }
+        }
+        else
+        {
+            for( let i = 0; i < val.length; i++ )
+            {
+                if( i in val )
+                {
+                    out[i] = cloneAny( val[i], map, depth + 1 );
+                }
+            }
         }
 
         return out;
@@ -188,7 +234,7 @@ export function cloneAny( val: any, seen?: WeakMap<object, any> ): any
 
         for( const item of val )
         {
-            out.add( cloneAny( item, map ));
+            out.add( cloneAny( item, map, depth + 1 ));
         }
 
         return out;
@@ -201,7 +247,7 @@ export function cloneAny( val: any, seen?: WeakMap<object, any> ): any
 
         for( const [ k, v ] of val.entries())
         {
-            out.set( cloneAny( k, map ), cloneAny( v, map ));
+            out.set( cloneAny( k, map, depth + 1 ), cloneAny( v, map, depth + 1 ));
         }
 
         return out;
@@ -213,7 +259,7 @@ export function cloneAny( val: any, seen?: WeakMap<object, any> ): any
 
     for( const k of Object.keys( val ))
     {
-        setSafeProp( out, k, cloneAny( val[k], map ));
+        setSafeProp( out, k, cloneAny( val[k], map, depth + 1 ));
     }
 
     return out;

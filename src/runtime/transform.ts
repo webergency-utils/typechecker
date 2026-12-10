@@ -38,6 +38,8 @@ export class TransformWalkError extends Error
     }
 }
 
+const MAX_REVIVE_DEPTH = 128;
+
 /**
  * ECMA-262 `InternalizeJSONProperty` walk. Root `key === ''`, `this` is the holder,
  * returning `undefined` deletes the property. Array keys are `'0'`, `'1'`, …
@@ -46,68 +48,119 @@ export function reviveTree( value: any, reviver: JsonReviver ): any
 {
     const holder: { '' : any } = { '' : value };
 
-    return internalizeJsonProperty( holder, '', reviver, '' );
+    return internalizeJsonProperty( holder, '', reviver, '', new WeakSet<object>(), 0 );
 }
 
 function internalizeJsonProperty(
-    holder  : any,
-    name    : string,
-    reviver : JsonReviver,
-    path    : string
+    holder   : any,
+    name     : string,
+    reviver  : JsonReviver,
+    path     : string,
+    visiting : WeakSet<object>,
+    depth    : number
 ): any
 {
     const val = holder[name];
 
-    if( val !== null && typeof val === 'object' )
+    if(
+        val !== null &&
+        typeof val === 'object' &&
+        !ArrayBuffer.isView( val ) &&
+        !( val instanceof ArrayBuffer ) &&
+        !( typeof SharedArrayBuffer !== 'undefined' && val instanceof SharedArrayBuffer ) &&
+        !( typeof Buffer !== 'undefined' && typeof Buffer.isBuffer === 'function' && Buffer.isBuffer( val ))
+    )
     {
-        if( Array.isArray( val ))
+        if( depth > MAX_REVIVE_DEPTH )
         {
-            const len = val.length;
+            throw new TransformWalkError( path, new Error( 'Maximum recursion depth exceeded' ));
+        }
 
-            for( let i = 0; i < len; i++ )
+        if( visiting.has( val ))
+        {
+            throw new TransformWalkError( path, new Error( 'Circular reference detected' ));
+        }
+
+        visiting.add( val );
+
+        try
+        {
+            if( Array.isArray( val ))
             {
-                const key = String( i );
-                const childPath = path + '[' + i + ']';
-                const next = internalizeJsonProperty( val, key, reviver, childPath );
+                const len = val.length;
 
-                if( next === undefined )
+                if( len > 4096 )
                 {
-                    delete val[i];
+                    const keys = Object.keys( val );
+
+                    for( let k = 0; k < keys.length; k++ )
+                    {
+                        const key = keys[k];
+                        const childPath = path + '[' + key + ']';
+                        const next = internalizeJsonProperty( val, key, reviver, childPath, visiting, depth + 1 );
+
+                        if( next === undefined )
+                        {
+                            delete val[key as any];
+                        }
+                        else
+                        {
+                            val[key as any] = next;
+                        }
+                    }
                 }
                 else
                 {
-                    val[i] = next;
+                    for( let i = 0; i < len; i++ )
+                    {
+                        const key = String( i );
+                        const childPath = path + '[' + i + ']';
+                        const next = internalizeJsonProperty( val, key, reviver, childPath, visiting, depth + 1 );
+
+                        if( next === undefined )
+                        {
+                            delete val[i];
+                        }
+                        else
+                        {
+                            val[i] = next;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                const keys = Object.keys( val );
+
+                for( let k = 0; k < keys.length; k++ )
+                {
+                    const key = keys[k];
+                    const childPath = path ? path + '.' + key : key;
+                    const next = internalizeJsonProperty( val, key, reviver, childPath, visiting, depth + 1 );
+
+                    if( next === undefined )
+                    {
+                        delete val[key];
+                    }
+                    else if( key !== '__proto__' && key !== 'constructor' && key !== 'prototype' )
+                    {
+                        val[key] = next;
+                    }
+                    else
+                    {
+                        Object.defineProperty( val, key, {
+                            value        : next,
+                            enumerable   : true,
+                            configurable : true,
+                            writable     : true
+                        });
+                    }
                 }
             }
         }
-        else
+        finally
         {
-            const keys = Object.keys( val );
-
-            for( let k = 0; k < keys.length; k++ )
-            {
-                const key = keys[k];
-                const childPath = path ? path + '.' + key : key;
-                const next = internalizeJsonProperty( val, key, reviver, childPath );
-
-                if( next === undefined )
-                {
-                    delete val[key];
-                }
-                else if( key !== '__proto__' && key !== 'constructor' && key !== 'prototype' )
-                {
-                    val[key] = next;
-                }
-                else
-                {
-                    Object.defineProperty( val, key, {
-                        value        : next,
-                        enumerable   : true,
-                        configurable : true,
-                        writable     : true
-                    });
-                }
-            }
+            visiting.delete( val );
         }
     }
 

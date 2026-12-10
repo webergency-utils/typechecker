@@ -14,6 +14,8 @@ import
     isNativeEnumType,
     MergedPropInfo,
     peelTaggedIntersection,
+    regexNeedsUnicodeFlag,
+    resolveAmbientBuiltinName,
     safePropAccess,
     stripUndefinedFromUnion,
     TemplateIndexInfo,
@@ -271,9 +273,12 @@ function buildMatchExpr(
 
         if( flags & ts.TypeFlags.TemplateLiteral )
         {
-            const regexStr = buildTemplateLiteralRegex( walk as ts.TemplateLiteralType );
+            const regexStr = buildTemplateLiteralRegex( walk as ts.TemplateLiteralType, true );
             const reVar = `__re_${hoisted.length}`;
-            hoisted.push( `const ${reVar} = __tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} );` );
+            const reExpr = regexNeedsUnicodeFlag( regexStr )
+                ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
+                : `__tcRuntime.getCachedPattern( ${JSON.stringify( regexStr )} )`;
+            hoisted.push( `const ${reVar} = ${reExpr};` );
 
             return `( typeof ${varExpr} === "string" && Boolean( ${reVar} ) && __tcRuntime.testRegex( ${reVar}, ${varExpr} ) )`;
         }
@@ -479,6 +484,7 @@ function extractArmScoreKeys( type: ts.Type, checker: ts.TypeChecker, scope: ICu
         symName === 'File' || symName === 'Blob' || symName === 'Promise' ||
         symName === 'Set' || symName === 'ReadonlySet' || symName === 'Map' || symName === 'ReadonlyMap' ||
         ( symName && BUFFER_LIKE.has( symName )) ||
+        resolveAmbientBuiltinName( walk ) !== undefined ||
         resolveClassIdentity( walk ) !== undefined
     )
     {
@@ -863,16 +869,37 @@ function buildUnionTransform(
         return `( function( v ){ return v === null ? null : ${inner}; })( ${varName} )`;
     }
 
-    const tagged = tryTaggedUnionTypes( nonNullish, checker );
+    const tagged = tryTaggedUnionTypes( type.types, checker );
 
-    if( tagged && nonNullish.length === type.types.length )
+    if( tagged )
     {
-        const discAccess = `( v && typeof v === "object" ? ${safePropAccess( 'v', tagged.key )} : undefined )`;
-        const cases = tagged.arms.map( arm =>
-            `case ${JSON.stringify( arm.tag )}: return ${buildTransform( arm.type, checker, mode, 'v', scope, visited, hoisted, recDefs )};`
-        ).join( ' ' );
+        const tagsByArmType = new Map<ts.Type, ( string | number | boolean )[]>();
 
-        return `( function( v ){ switch( ${discAccess} ){ ${cases} default: return v; } })( ${varName} )`;
+        for( const arm of tagged.arms )
+        {
+            let list = tagsByArmType.get( arm.type );
+
+            if( !list )
+            {
+                list = [];
+                tagsByArmType.set( arm.type, list );
+            }
+
+            list.push( arm.tag );
+        }
+
+        const discAccess = `( v && typeof v === "object" ? ${safePropAccess( 'v', tagged.key )} : undefined )`;
+        const cases = [ ...tagsByArmType.entries() ].map(([ armType, tags ]) =>
+        {
+            const labels = tags.map( t => `case ${JSON.stringify( t )}:` ).join( ' ' );
+
+            return `${labels} return ${buildTransform( armType, checker, mode, 'v', scope, visited, hoisted, recDefs )};`;
+        }).join( ' ' );
+        const nullGuard = tagged.hasNull && tagged.hasUndefined
+            ? 'if( v === null || v === undefined ){ return v; } '
+            : ( tagged.hasNull ? 'if( v === null ){ return null; } ' : ( tagged.hasUndefined ? 'if( v === undefined ){ return undefined; } ' : '' ));
+
+        return `( function( v ){ ${nullGuard}switch( ${discAccess} ){ ${cases} default: return v; } })( ${varName} )`;
     }
 
     const sortedArms = sortUnionArmsBySpecificity( type.types, checker );

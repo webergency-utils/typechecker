@@ -208,6 +208,8 @@ function extractEnds( str: string ): { leading : string, core : string, trailing
     };
 }
 
+const MAX_CASING_CACHE_SIZE = 2048;
+const MAX_CASING_DEPTH = 128;
 const casingCache = new Map<string, string>();
 
 export function formatCasing( str: string, casing: CasingFormat, options: ConvertCasingOptions = {}): string
@@ -216,7 +218,13 @@ export function formatCasing( str: string, casing: CasingFormat, options: Conver
     const cacheKey = `${casing}:${preserveEnds ? 1 : 0}:${str}`;
     const cached = casingCache.get( cacheKey );
 
-    if( cached !== undefined ){ return cached }
+    if( cached !== undefined )
+    {
+        casingCache.delete( cacheKey );
+        casingCache.set( cacheKey, cached );
+
+        return cached;
+    }
 
     let leading = '';
     let trailing = '';
@@ -259,23 +267,25 @@ export function formatCasing( str: string, casing: CasingFormat, options: Conver
 
     const out = preserveEnds ? `${leading}${formatted}${trailing}` : formatted;
 
-    if( casingCache.size < 2048 ){ casingCache.set( cacheKey, out ) }
+    if( casingCache.size >= MAX_CASING_CACHE_SIZE )
+    {
+        casingCache.delete( casingCache.keys().next().value! );
+    }
+
+    casingCache.set( cacheKey, out );
 
     return out;
 }
 
-export function convertPropertyCasing<
-    T,
-    C extends CasingFormat,
-    O extends ConvertCasingOptions = Record<never, never>
->
-(
-    obj: T,
-    casing: C,
-    options?: O
-): ConvertPropertyCasing<T, C, O>
+function convertPropertyCasingInner(
+    obj     : any,
+    casing  : CasingFormat,
+    options : ConvertCasingOptions | undefined,
+    seen    : WeakMap<object, any>,
+    depth   : number
+): any
 {
-    if( !obj || typeof obj !== 'object' ){ return obj as any }
+    if( !obj || typeof obj !== 'object' ){ return obj }
 
     if(
         obj instanceof Date ||
@@ -284,15 +294,15 @@ export function convertPropertyCasing<
         obj instanceof Map ||
         obj instanceof Set ||
         obj instanceof Promise ||
-        obj instanceof Blob ||
-        obj instanceof FormData ||
-        obj instanceof Headers
+        ( typeof Blob !== 'undefined' && obj instanceof Blob ) ||
+        ( typeof FormData !== 'undefined' && obj instanceof FormData ) ||
+        ( typeof Headers !== 'undefined' && obj instanceof Headers )
     )
     {
-        return obj as any;
+        return obj;
     }
 
-    if( typeof Buffer !== 'undefined' && typeof Buffer.isBuffer === 'function' && Buffer.isBuffer( obj )){ return obj as any }
+    if( typeof Buffer !== 'undefined' && typeof Buffer.isBuffer === 'function' && Buffer.isBuffer( obj )){ return obj }
 
     if(
         ArrayBuffer.isView( obj ) ||
@@ -300,20 +310,54 @@ export function convertPropertyCasing<
         ( typeof SharedArrayBuffer !== 'undefined' && obj instanceof SharedArrayBuffer )
     )
     {
-        return obj as any;
+        return obj;
+    }
+
+    if( seen.has( obj )){ return seen.get( obj ) }
+
+    if( depth > MAX_CASING_DEPTH )
+    {
+        throw new Error( 'Maximum recursion depth exceeded during casing conversion' );
     }
 
     if( Array.isArray( obj ))
     {
-        return obj.map(( item ) => convertPropertyCasing( item, casing, options )) as any;
+        const out: any[] = new Array( obj.length );
+        seen.set( obj, out );
+
+        if( obj.length > 4096 )
+        {
+            for( const k of Object.keys( obj ))
+            {
+                const idx = Number( k );
+
+                if( Number.isInteger( idx ) && idx >= 0 )
+                {
+                    out[idx] = convertPropertyCasingInner( obj[idx], casing, options, seen, depth + 1 );
+                }
+            }
+        }
+        else
+        {
+            for( let i = 0; i < obj.length; i++ )
+            {
+                if( i in obj )
+                {
+                    out[i] = convertPropertyCasingInner( obj[i], casing, options, seen, depth + 1 );
+                }
+            }
+        }
+
+        return out;
     }
 
     const result: any = {};
+    seen.set( obj, result );
     const sourceKeys = new Map<string, string>();
 
     for( const key of Object.keys( obj ))
     {
-        const value = ( obj as any )[key];
+        const value = obj[key];
         const newKey = formatCasing( key, casing, options );
         const previousKey = sourceKeys.get( newKey );
 
@@ -323,7 +367,7 @@ export function convertPropertyCasing<
         }
 
         sourceKeys.set( newKey, key );
-        const nested = convertPropertyCasing( value, casing, options );
+        const nested = convertPropertyCasingInner( value, casing, options, seen, depth + 1 );
 
         if( newKey !== '__proto__' && newKey !== 'constructor' && newKey !== 'prototype' )
         {
@@ -341,4 +385,18 @@ export function convertPropertyCasing<
     }
 
     return result;
+}
+
+export function convertPropertyCasing<
+    T,
+    C extends CasingFormat,
+    O extends ConvertCasingOptions = Record<never, never>
+>
+(
+    obj: T,
+    casing: C,
+    options?: O
+): ConvertPropertyCasing<T, C, O>
+{
+    return convertPropertyCasingInner( obj, casing, options, new WeakMap<object, any>(), 0 );
 }

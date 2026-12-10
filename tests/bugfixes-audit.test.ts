@@ -288,7 +288,7 @@ describe( 'Audit Bugfixes Regression Suite (Groups 1-21)', () =>
     it( 'Group 3 & 18: exports callable CJS tsserver plugin, binds LanguageService methods, supports Webpack loader, and preserves directives in hoister', () =>
     {
         // Arrange
-        const cjsPluginRoot = require( '../plugin/index.js' );
+        const cjsPluginRoot = require( '../plugin' );
         const cjsPluginDist = require( '../dist/plugin.cjs' );
         let isBoundToFakeLs = false;
         const fakeLs: any = {

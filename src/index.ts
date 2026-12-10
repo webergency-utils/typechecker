@@ -5,12 +5,18 @@ import {
     assert as runAssert,
     assertGuard as runAssertGuard,
     validate as runValidate,
+    validateAsync,
     groupErrorsByPath,
+    formatValidationErrors,
+    registerFormat,
+    unregisterFormat,
+    hasFormat,
+    clearCustomFormats,
     toZodIssues,
     ZodLikeError,
     toStandardSchemaIssues
 } from './runtime/validators.js';
-import { ParseError } from './runtime/parse-runtime.js';
+import { ParseError, parseAsync } from './runtime/parse-runtime.js';
 import { SerializationError } from './runtime/serializer-runtime.js';
 import type {
     IValidation,
@@ -27,6 +33,7 @@ import type {
     FromCoercionContext,
     CoercionKind,
     PathContext,
+    FormatValidator,
     JsonSchema,
     JsonSchemaObject,
     JsonSchemaType,
@@ -65,7 +72,7 @@ import type { JsonReviver, JsonReplacer, TransformFn, TransformContext } from '.
 import type { CasingFormat } from './runtime/casing.js';
 
 const TRANSFORMER_MISSING =
-    'Typechecker transformer was not applied. Register { "transform": "@webergency-utils/typechecker/transformer" } in tsconfig plugins (requires ts-patch).';
+    'Typechecker transformer was not applied. Register { "transform": "@webergency-utils/typechecker/transformer" } in tsconfig plugins (requires ts-patch), or configure the built-in bundler plugin (@webergency-utils/typechecker/vite, /rollup, /webpack, or /esbuild).';
 
 /** Type guard for `T`. Mutates in place; root-level coercion that replaces the value fails the guard. */
 export function is<T>( _input: unknown, _options?: ValidationMode | GuardOptions ): _input is ResolveDefaults<T>
@@ -85,11 +92,13 @@ export function assertGuard<T>( _input: unknown, _options?: ValidationMode | Ass
     throw new Error( TRANSFORMER_MISSING );
 }
 
+/** AOT Macro: Validates `input` against `T`, returning `{ success, data }` or `{ success: false, errors }`. */
 export function validate<T>( _input: unknown, _options?: ValidationMode | ValidationOptions ): IValidation<ResolveDefaults<T>>
 {
     throw new Error( TRANSFORMER_MISSING );
 }
 
+/** AOT Macro: Generates a JSON Schema / OpenAPI Schema object for type `T` at compile time. */
 export function jsonSchema<T>( _options?: JsonSchemaTarget | JsonSchemaOptions ): JsonSchema
 {
     throw new Error( TRANSFORMER_MISSING );
@@ -135,6 +144,13 @@ export {
     getOrCompileSchema,
     compileSchema,
     groupErrorsByPath,
+    formatValidationErrors,
+    registerFormat,
+    unregisterFormat,
+    hasFormat,
+    clearCustomFormats,
+    validateAsync,
+    parseAsync,
     toZodIssues,
     ZodLikeError,
     toStandardSchemaIssues,
@@ -157,6 +173,7 @@ export type {
     FromCoercionContext,
     CoercionKind,
     PathContext,
+    FormatValidator,
     JsonSchema,
     JsonSchemaObject,
     JsonSchemaType,
@@ -197,33 +214,54 @@ export type {
 export * from './runtime/tags.js';
 export * from './runtime/casing.js';
 
+/** Validation mode applied during serialization (`'strict' | 'strip' | 'relaxed'`). */
 export type SerializationMode = ValidationMode;
+/** Output wire format for `serializer<T>()`, `stringify<T>()`, and `safeSerialize<T>()`. */
 export type SerializeFormat = 'json' | 'query';
 
+/** Options for AOT serialization macros (`serializer<T>()`, `stringify<T>()`, `safeSerialize<T>()`). */
 export interface SerializerOptions
 {
+    /** Excess-property handling mode (compile-time AOT option; defaults to `'strip'`). */
     mode?            : SerializationMode
+    /** Output wire format (compile-time AOT option; defaults to `'json'`). */
     format?          : SerializeFormat
+    /** Alias for `format` (compile-time AOT option). */
     to?              : SerializeFormat
+    /** Union arm selection strategy (compile-time AOT option; defaults to `'specificity'`). */
     unionResolution? : UnionResolution
+    /** Output object key casing conversion (compile-time AOT option). */
     propertyCasing?  : CasingFormat
+    /** How `bigint` values are emitted in JSON (`'string' | 'number'`; compile-time AOT option). */
     bigintAs?        : BigIntWireFormat
+    /** Optional JSON replacer applied after serialization. */
     replacer?        : JsonReplacer
+    /** Optional per-value transform hook(s) run before encoding. */
     transform?       : TransformFn | TransformFn[]
 }
 
+/** Options for AOT parsing macros (`parse<T>()`, `parser<T>()`, `safeParse<T>()`). */
 export interface ParseOptions
 {
+    /** Excess-property handling mode (compile-time AOT option; defaults to `'strip'`). */
     mode?            : ValidationMode
+    /** Input wire source (`'json' | 'query' | 'string' | 'formData' | 'headers'`; compile-time AOT option; defaults to `'json'`). */
     from?            : ParseSource
+    /** Union arm selection strategy (compile-time AOT option; defaults to `'specificity'`). */
     unionResolution? : UnionResolution
+    /** Expected wire key casing mapped back to TypeScript property names (compile-time AOT option). */
     propertyCasing?  : CasingFormat
+    /** Optional reviver function invoked during parsing. */
     reviver?         : JsonReviver
+    /** Optional per-value transform hook(s) run during validation. */
     transform?       : TransformFn | TransformFn[]
 }
 
+/** Parse options narrowing `from` to `'formData'`. */
 export type FormDataParseOptions = ParseOptions & { from : 'formData' };
+/** Parse options narrowing `from` to `'headers'`. */
 export type HeadersParseOptions = ParseOptions & { from : 'headers' };
+/** Parse options narrowing `from` to text sources (`'json' | 'query' | 'string'`). */
 export type TextParseOptions = ParseOptions & { from? : 'json' | 'query' | 'string' };
 
 /** AOT Macro: Compiles a fast serializer function for type `T`. */

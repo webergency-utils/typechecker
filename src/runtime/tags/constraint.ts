@@ -1,3 +1,4 @@
+/** Requires a string to have at least `N` characters. */
 export type MinLength
 <
     N   extends number,
@@ -9,6 +10,7 @@ export type MinLength
             readonly __minLength_message? : Msg
         };
 
+/** Requires a string to have at most `N` characters. */
 export type MaxLength
 <
     N   extends number,
@@ -20,6 +22,7 @@ export type MaxLength
             readonly __maxLength_message? : Msg
         };
 
+/** Requires a string to match regular expression source `S`. */
 export type Pattern
 <
     S   extends string,
@@ -31,6 +34,7 @@ export type Pattern
             readonly __pattern_message? : Msg
         };
 
+/** Requires a string to conform to built-in format `S` (e.g. `'email'`, `'uuid'`, `'url'`). */
 export type Format
 <
     S extends
@@ -47,6 +51,7 @@ export type Format
             readonly __format_message? : Msg
         };
 
+/** Shorthand combining `MinLength<Min, Msg> & MaxLength<Max, Msg>`. */
 export type Length
 <
     Min extends number,
@@ -56,6 +61,7 @@ export type Length
     = MinLength<Min, Msg> & MaxLength<Max, Msg>;
 
 // Number Constraints
+/** Requires a `number` or `bigint` to be `>= N`. */
 export type Minimum
 <
     N   extends number | bigint,
@@ -67,6 +73,7 @@ export type Minimum
             readonly __minimum_message? : Msg
         };
 
+/** Requires a `number` or `bigint` to be `<= N`. */
 export type Maximum
 <
     N   extends number | bigint,
@@ -78,6 +85,7 @@ export type Maximum
             readonly __maximum_message? : Msg
         };
 
+/** Requires a `number` or `bigint` to be strictly `> N`. */
 export type ExclusiveMinimum
 <
     N   extends number | bigint,
@@ -89,6 +97,7 @@ export type ExclusiveMinimum
             readonly __exclusiveMinimum_message? : Msg
         };
 
+/** Requires a `number` or `bigint` to be strictly `< N`. */
 export type ExclusiveMaximum
 <
     N   extends number | bigint,
@@ -100,6 +109,7 @@ export type ExclusiveMaximum
             readonly __exclusiveMaximum_message? : Msg
         };
 
+/** Requires a `number` or `bigint` to be an exact multiple of `N`. */
 export type MultipleOf
 <
     N   extends number | bigint,
@@ -112,6 +122,7 @@ export type MultipleOf
         };
 
 // Number Composite Helpers
+/** Shorthand combining `Minimum<Min, Msg> & Maximum<Max, Msg>`. */
 export type Range
 <
     Min extends number | bigint,
@@ -120,36 +131,42 @@ export type Range
 >
     = Minimum<Min, Msg> & Maximum<Max, Msg>;
 
+/** Requires a number to be an integer (`Number.isInteger`). */
 export type Integer<Msg extends string = string> =
     {
         readonly __integer?         : true
         readonly __integer_message? : Msg
     };
 
+/** Requires a number to be a safe IEEE-754 integer (`Number.isSafeInteger`). */
 export type SafeInteger<Msg extends string = string> =
     {
         readonly __safeInteger?         : true
         readonly __safeInteger_message? : Msg
     };
 
+/** Requires a `number` or `bigint` to be strictly `> 0`. */
 export type Positive<Msg extends string = string> =
     {
         readonly __positive?         : true
         readonly __positive_message? : Msg
     };
 
+/** Requires a `number` or `bigint` to be `>= 0`. */
 export type NonNegative<Msg extends string = string> =
     {
         readonly __nonNegative?         : true
         readonly __nonNegative_message? : Msg
     };
 
+/** Requires a `number` or `bigint` to be strictly `< 0`. */
 export type Negative<Msg extends string = string> =
     {
         readonly __negative?         : true
         readonly __negative_message? : Msg
     };
 
+/** Requires a number to be finite (`Number.isFinite`). */
 export type Finite<Msg extends string = string> =
     {
         readonly __finite?         : true
@@ -157,6 +174,7 @@ export type Finite<Msg extends string = string> =
     };
 
 // Date Constraints
+/** Requires a `Date` (or ISO date string) to be on or after `S`. */
 export type MinDate
 <
     S   extends string,
@@ -168,6 +186,7 @@ export type MinDate
             readonly __minDate_message? : Msg
         };
 
+/** Requires a `Date` (or ISO date string) to be on or before `S`. */
 export type MaxDate
 <
     S   extends string,
@@ -180,6 +199,7 @@ export type MaxDate
         };
 
 // Array Constraints
+/** Requires an array or `Set` to contain at least `N` items. */
 export type MinItems
 <
     N   extends number,
@@ -191,6 +211,7 @@ export type MinItems
             readonly __minItems_message? : Msg
         };
 
+/** Requires an array or `Set` to contain at most `N` items. */
 export type MaxItems
 <
     N   extends number,
@@ -202,6 +223,7 @@ export type MaxItems
             readonly __maxItems_message? : Msg
         };
 
+/** Requires all elements in an array to be deeply unique. */
 export type UniqueItems<Msg extends string = string> =
     {
         readonly __uniqueItems?         : true
@@ -209,6 +231,7 @@ export type UniqueItems<Msg extends string = string> =
     };
 
 // Object Constraints
+/** Requires an object or `Map` to have at least `N` own keys/entries. */
 export type MinProperties
 <
     N   extends number,
@@ -220,6 +243,7 @@ export type MinProperties
             readonly __minProperties_message? : Msg
         };
 
+/** Requires an object or `Map` to have at most `N` own keys/entries. */
 export type MaxProperties
 <
     N   extends number,
@@ -231,6 +255,7 @@ export type MaxProperties
             readonly __maxProperties_message? : Msg
         };
 
+/** Shorthand combining `MinProperties<Min, Msg> & MaxProperties<Max, Msg>`. */
 export type PropertiesRange
 <
     Min extends number,
@@ -240,6 +265,7 @@ export type PropertiesRange
     = MinProperties<Min, Msg> & MaxProperties<Max, Msg>;
 
 // Array `contains` / object `propertyNames` (nested schema tags)
+/** Requires an array to contain at least one element matching type `T` (bounded by `MinContains`/`MaxContains`). */
 export type Contains
 <
     T,
@@ -251,6 +277,7 @@ export type Contains
             readonly __contains_message? : Msg
         };
 
+/** Requires at least `N` elements of an array to match its `Contains<T>` constraint. */
 export type MinContains
 <
     N   extends number,
@@ -262,6 +289,7 @@ export type MinContains
             readonly __minContains_message? : Msg
         };
 
+/** Requires at most `N` elements of an array to match its `Contains<T>` constraint. */
 export type MaxContains
 <
     N   extends number,
@@ -273,6 +301,7 @@ export type MaxContains
             readonly __maxContains_message? : Msg
         };
 
+/** Requires every own key of an object to satisfy string type `T`. */
 export type PropertyNames
 <
     T,
@@ -285,6 +314,7 @@ export type PropertyNames
         };
 
 // Custom Validation function link
+/** Runs a module-scoped predicate `Fn` returning `true` when the value is valid. */
 export type Custom
 <
     Fn  extends ( ...args: any[]) => boolean,
@@ -297,6 +327,7 @@ export type Custom
         };
 
 // Cross-field dependencies
+/** Requires sibling/root field path(s) `Paths` to be defined whenever this field is present. */
 export type Requires
 <
     Paths extends string | readonly string[],
@@ -309,6 +340,7 @@ export type Requires
         };
 
 // Custom message override
+/** Overrides the fallback validation error message (supports `{path}` and `{value}` placeholders). */
 export type Message<Msg extends string> =
     {
         readonly __message? : Msg
