@@ -30,11 +30,15 @@ export default tseslint.config(
                     'VariableDeclarator > ObjectExpression',
                     'PropertyDefinition > ArrayExpression',
                     'PropertyDefinition > ObjectExpression',
+                    'Property > ArrayExpression',
+                    'Property > ObjectExpression',
                     'AssignmentExpression > ArrayExpression',
                     'AssignmentExpression > ObjectExpression',
                     // `as const` / `as T` wraps the literal, which would otherwise lose the exemptions above
                     'VariableDeclarator > TSAsExpression > ArrayExpression',
-                    'VariableDeclarator > TSAsExpression > ObjectExpression'
+                    'VariableDeclarator > TSAsExpression > ObjectExpression',
+                    // Workaround for @stylistic/eslint-plugin v6 indent bug after delimiter-less TSTypePredicate signatures
+                    'TSPropertySignature:has(TSTypePredicate) ~ TSPropertySignature'
                 ]
             }],
             'indent': 'off', 
