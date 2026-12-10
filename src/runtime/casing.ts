@@ -42,7 +42,7 @@ type IsAllUpperSnake<S extends string> =
 type ReplaceSeparators<S extends string> =
     S extends `${infer L}-${infer R}` ? `${L}_${ReplaceSeparators<R>}` :
         S extends `${infer L}.${infer R}` ? `${L}_${ReplaceSeparators<R>}` :
-            S;
+        S;
 
 type SplitLowerToUpper<S extends string, PrevLower extends boolean = false> =
     S extends `${infer C}${infer R}`
@@ -93,8 +93,8 @@ type SnakeToUpperSnake<S extends string> = Uppercase<S>;
 type ReplaceId<S extends string> = 
     S extends `${infer L}Id` ? `${L}ID` : 
         S extends 'id' ? 'ID' : 
-            S extends 'Id' ? 'ID' : 
-                S;
+        S extends 'Id' ? 'ID' : 
+        S;
 
 type ToCamelCaseID<S extends string> = ReplaceId<SnakeToCamel<S>>;
 type ToPascalCaseID<S extends string> = ReplaceId<SnakeToPascal<S>>;
@@ -102,37 +102,37 @@ type ToPascalCaseID<S extends string> = ReplaceId<SnakeToPascal<S>>;
 type Leading<S extends string> = 
     S extends `_${infer R}` ? `_${Leading<R>}` : 
         S extends `-${infer R}` ? `-${Leading<R>}` : 
-            S extends `.${infer R}` ? `.${Leading<R>}` : 
-                S extends `$${infer R}` ? `$${Leading<R>}` : '';
+        S extends `.${infer R}` ? `.${Leading<R>}` : 
+        S extends `$${infer R}` ? `$${Leading<R>}` : '';
 
 type Trailing<S extends string> = 
     S extends `${infer L}_` ? `${Trailing<L>}_` : 
         S extends `${infer L}-` ? `${Trailing<L>}-` : 
-            S extends `${infer L}.` ? `${Trailing<L>}.` : 
-                S extends `${infer L}$` ? `${Trailing<L>}$` : '';
+        S extends `${infer L}.` ? `${Trailing<L>}.` : 
+        S extends `${infer L}$` ? `${Trailing<L>}$` : '';
 
 type StripLeading<S extends string> = 
     S extends `_${infer R}` ? StripLeading<R> : 
         S extends `-${infer R}` ? StripLeading<R> : 
-            S extends `.${infer R}` ? StripLeading<R> : 
-                S extends `$${infer R}` ? StripLeading<R> : S;
+        S extends `.${infer R}` ? StripLeading<R> : 
+        S extends `$${infer R}` ? StripLeading<R> : S;
 
 type StripTrailing<S extends string> = 
     S extends `${infer L}_` ? StripTrailing<L> : 
         S extends `${infer L}-` ? StripTrailing<L> : 
-            S extends `${infer L}.` ? StripTrailing<L> : 
-                S extends `${infer L}$` ? StripTrailing<L> : S;
+        S extends `${infer L}.` ? StripTrailing<L> : 
+        S extends `${infer L}$` ? StripTrailing<L> : S;
 
 type FormatCoreCasing<S extends string, Casing extends CasingFormat> =
     Casing extends 'snake_case' ? Normalized<S> :
         Casing extends 'SNAKE_CASE' ? SnakeToUpperSnake<Normalized<S>> :
-            Casing extends 'camelCase' ? SnakeToCamel<Normalized<S>> :
-                Casing extends 'PascalCase' ? SnakeToPascal<Normalized<S>> :
-                    Casing extends 'kebab-case' ? SnakeToKebab<Normalized<S>> :
-                        Casing extends 'dot.case' ? SnakeToDot<Normalized<S>> :
-                            Casing extends 'camelCaseID' ? ToCamelCaseID<Normalized<S>> :
-                                Casing extends 'PascalCaseID' ? ToPascalCaseID<Normalized<S>> :
-                                    S;
+        Casing extends 'camelCase' ? SnakeToCamel<Normalized<S>> :
+        Casing extends 'PascalCase' ? SnakeToPascal<Normalized<S>> :
+        Casing extends 'kebab-case' ? SnakeToKebab<Normalized<S>> :
+        Casing extends 'dot.case' ? SnakeToDot<Normalized<S>> :
+        Casing extends 'camelCaseID' ? ToCamelCaseID<Normalized<S>> :
+        Casing extends 'PascalCaseID' ? ToPascalCaseID<Normalized<S>> :
+        S;
 
 export type FormatCasing<S extends string, Casing extends CasingFormat, Options extends ConvertCasingOptions = Record<never, never>> = 
     Options['preserveEnds'] extends false 
@@ -155,12 +155,12 @@ type NonConvertibleType =
 export type ConvertPropertyCasing<T, Casing extends CasingFormat, Options extends ConvertCasingOptions = Record<never, never>> = 
     T extends readonly unknown[] ? { [K in keyof T]: ConvertPropertyCasing<T[K], Casing, Options> } :
         T extends string | number | boolean | symbol | bigint | null | undefined ? T :
-            T extends NonConvertibleType ? T :
-                T extends object ? 
-                    {
-                        [K in keyof T as K extends string ? FormatCasing<K, Casing, Options> : K]: ConvertPropertyCasing<T[K], Casing, Options>
-                    } 
-                    : T;
+        T extends NonConvertibleType ? T :
+        T extends object ? 
+            {
+                [K in keyof T as K extends string ? FormatCasing<K, Casing, Options> : K]: ConvertPropertyCasing<T[K], Casing, Options>
+            } 
+            : T;
 
 function normalizeString( str: string ): string
 {
