@@ -1873,6 +1873,8 @@ describe( 'Comprehensive Positive & Negative Verification Suite', () =>
 
             // IDE Language Service plugin: positive (no error on valid literal) & negative (diagnostic 90001 on invalid literal)
             const ideFile = path.resolve( './src/__virtual_ide_e2e__.ts' );
+            const normIdeFile = ideFile.replace( /\\/g, '/' );
+            const isIdeFile = ( fileName: string ) => path.resolve( fileName ).replace( /\\/g, '/' ) === normIdeFile;
             const ideSource = `
                 import type { Minimum } from './index.js';
                 type AdultAge = number & Minimum<18>;
@@ -1883,9 +1885,9 @@ describe( 'Comprehensive Positive & Negative Verification Suite', () =>
             const defaultHost = ts.createCompilerHost({ target : ts.ScriptTarget.ES2022, module : ts.ModuleKind.ESNext, moduleResolution : ts.ModuleResolutionKind.Bundler, strict : true });
             const customHost: ts.CompilerHost = {
                 ...defaultHost,
-                getSourceFile : ( fileName, languageVersion ) => ( fileName === ideFile ? sourceFile : defaultHost.getSourceFile( fileName, languageVersion )),
-                fileExists    : fileName => ( fileName === ideFile ? true : defaultHost.fileExists( fileName )),
-                readFile      : fileName => ( fileName === ideFile ? ideSource : defaultHost.readFile( fileName ))
+                getSourceFile : ( fileName, languageVersion ) => ( isIdeFile( fileName ) ? sourceFile : defaultHost.getSourceFile( fileName, languageVersion )),
+                fileExists    : fileName => ( isIdeFile( fileName ) ? true : defaultHost.fileExists( fileName )),
+                readFile      : fileName => ( isIdeFile( fileName ) ? ideSource : defaultHost.readFile( fileName ))
             };
             const program = ts.createProgram([ ideFile ], { target : ts.ScriptTarget.ES2022, module : ts.ModuleKind.ESNext, moduleResolution : ts.ModuleResolutionKind.Bundler, strict : true }, customHost );
             const baseLs = {

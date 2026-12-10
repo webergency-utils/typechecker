@@ -55,25 +55,35 @@ export function getCjsTransformer( program: ts.Program ): ( context: ts.Transfor
 const defaultHost = ts.createCompilerHost( COMPILER_OPTIONS );
 const libSourceFileCache = new Map<string, ts.SourceFile>();
 
+function normalizeFsPath( p: string ): string
+{
+    return path.resolve( p ).replace( /\\/g, '/' );
+}
+
 export function getCachedCompilerHost(
     options: ts.CompilerOptions,
     virtualFiles?: Map<string, string>
 ): ts.CompilerHost
 {
     const baseHost = options === COMPILER_OPTIONS ? defaultHost : ts.createCompilerHost( options );
+    const normVirtual = virtualFiles
+        ? new Map<string, string>( Array.from( virtualFiles.entries(), ([ k, v ]) => [ normalizeFsPath( k ), v ]))
+        : undefined;
 
     return {
         ...baseHost,
         getSourceFile( fileName, languageVersion, onError, shouldCreateNewSourceFile )
         {
-            if( virtualFiles && virtualFiles.has( fileName ))
+            const norm = normalizeFsPath( fileName );
+
+            if( normVirtual && normVirtual.has( norm ))
             {
-                return ts.createSourceFile( fileName, virtualFiles.get( fileName )!, languageVersion, true );
+                return ts.createSourceFile( fileName, normVirtual.get( norm )!, languageVersion, true );
             }
 
-            if( fileName.includes( 'node_modules/typescript/lib/' ))
+            if( norm.includes( 'node_modules/typescript/lib/' ))
             {
-                let cached = libSourceFileCache.get( fileName );
+                let cached = libSourceFileCache.get( norm );
 
                 if( !cached )
                 {
@@ -81,7 +91,7 @@ export function getCachedCompilerHost(
 
                     if( cached )
                     {
-                        libSourceFileCache.set( fileName, cached );
+                        libSourceFileCache.set( norm, cached );
                     }
                 }
 
@@ -92,13 +102,15 @@ export function getCachedCompilerHost(
         },
         fileExists( fileName )
         {
-            if( virtualFiles && virtualFiles.has( fileName )){ return true }
+            if( normVirtual && normVirtual.has( normalizeFsPath( fileName ))){ return true }
 
             return baseHost.fileExists( fileName );
         },
         readFile( fileName )
         {
-            if( virtualFiles && virtualFiles.has( fileName )){ return virtualFiles.get( fileName )! }
+            const norm = normalizeFsPath( fileName );
+
+            if( normVirtual && normVirtual.has( norm )){ return normVirtual.get( norm )! }
 
             return baseHost.readFile( fileName );
         }
@@ -304,38 +316,39 @@ export function emitAndRequire<T extends Record<string, unknown> = Record<string
 
     try
     {
+        const req = ( p: string ) => () => `require(${JSON.stringify( p )})`;
         const output = emitWithTransformer({ 'main.ts' : source }, `${tempName}_cjs_src`, 'cjs' );
         const patched = output
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/validators['"]\)/g, `require('${validatorsDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/errors['"]\)/g, `require('${errorsDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/formats['"]\)/g, `require('${formatsDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/sources['"]\)/g, `require('${sourcesDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/deep-equal['"]\)/g, `require('${deepEqualDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/regex['"]\)/g, `require('${regexDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/transform['"]\)/g, `require('${transformDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/casing['"]\)/g, `require('${casingDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/path['"]\)/g, `require('${pathDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/parse['"]\)/g, `require('${parseDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/serialize['"]\)/g, `require('${serializeDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/clone['"]\)/g, `require('${cloneDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/random['"]\)/g, `require('${randomDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/schema-compiler['"]\)/g, `require('${schemaCompilerDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime['"]\)/g, `require('${runtimeDistCjs}')` )
-            .replace( /require\(['"]\.\.\/src\/runtime\/index(?:\.js)?['"]\)/g, `require('${runtimeDistCjs}')` )
-            .replace( /require\(['"]\.\/src\/runtime\/index(?:\.js)?['"]\)/g, `require('${runtimeDistCjs}')` )
-            .replace( /require\(['"]\.\.\/src\/runtime\/parse-runtime(?:\.js)?['"]\)/g, `require('${parseDistCjs}')` )
-            .replace( /require\(['"]\.\/src\/runtime\/parse-runtime(?:\.js)?['"]\)/g, `require('${parseDistCjs}')` )
-            .replace( /require\(['"]\.\.\/src\/runtime\/serializer-runtime(?:\.js)?['"]\)/g, `require('${serializeDistCjs}')` )
-            .replace( /require\(['"]\.\/src\/runtime\/serializer-runtime(?:\.js)?['"]\)/g, `require('${serializeDistCjs}')` )
-            .replace( /require\(['"]\.\.\/src\/runtime\/schema-compiler(?:\.js)?['"]\)/g, `require('${schemaCompilerDistCjs}')` )
-            .replace( /require\(['"]\.\/src\/runtime\/schema-compiler(?:\.js)?['"]\)/g, `require('${schemaCompilerDistCjs}')` )
-            .replace( /require\(['"]\.\.\/src\/runtime\/validators(?:\.js)?['"]\)/g, `require('${validatorsDistCjs}')` )
-            .replace( /require\(['"]\.\/src\/runtime\/validators(?:\.js)?['"]\)/g, `require('${validatorsDistCjs}')` )
-            .replace( /require\(['"]\.\.\/src\/runtime\/casing(?:\.js)?['"]\)/g, `require('${casingDistCjs}')` )
-            .replace( /require\(['"]\.\/src\/runtime\/casing(?:\.js)?['"]\)/g, `require('${casingDistCjs}')` )
-            .replace( /require\(['"]\.\.\/src\/index(?:\.js)?['"]\)/g, `require('${indexDistCjs}')` )
-            .replace( /require\(['"]\.\/src\/index(?:\.js)?['"]\)/g, `require('${indexDistCjs}')` )
-            .replace( /require\(['"]@webergency-utils\/typechecker['"]\)/g, `require('${indexDistCjs}')` );
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/validators['"]\)/g, req( validatorsDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/errors['"]\)/g, req( errorsDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/formats['"]\)/g, req( formatsDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/sources['"]\)/g, req( sourcesDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/deep-equal['"]\)/g, req( deepEqualDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/regex['"]\)/g, req( regexDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/transform['"]\)/g, req( transformDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/casing['"]\)/g, req( casingDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/path['"]\)/g, req( pathDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/parse['"]\)/g, req( parseDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/serialize['"]\)/g, req( serializeDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/clone['"]\)/g, req( cloneDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/random['"]\)/g, req( randomDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime\/schema-compiler['"]\)/g, req( schemaCompilerDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker\/runtime['"]\)/g, req( runtimeDistCjs ))
+            .replace( /require\(['"]\.\.\/src\/runtime\/index(?:\.js)?['"]\)/g, req( runtimeDistCjs ))
+            .replace( /require\(['"]\.\/src\/runtime\/index(?:\.js)?['"]\)/g, req( runtimeDistCjs ))
+            .replace( /require\(['"]\.\.\/src\/runtime\/parse-runtime(?:\.js)?['"]\)/g, req( parseDistCjs ))
+            .replace( /require\(['"]\.\/src\/runtime\/parse-runtime(?:\.js)?['"]\)/g, req( parseDistCjs ))
+            .replace( /require\(['"]\.\.\/src\/runtime\/serializer-runtime(?:\.js)?['"]\)/g, req( serializeDistCjs ))
+            .replace( /require\(['"]\.\/src\/runtime\/serializer-runtime(?:\.js)?['"]\)/g, req( serializeDistCjs ))
+            .replace( /require\(['"]\.\.\/src\/runtime\/schema-compiler(?:\.js)?['"]\)/g, req( schemaCompilerDistCjs ))
+            .replace( /require\(['"]\.\/src\/runtime\/schema-compiler(?:\.js)?['"]\)/g, req( schemaCompilerDistCjs ))
+            .replace( /require\(['"]\.\.\/src\/runtime\/validators(?:\.js)?['"]\)/g, req( validatorsDistCjs ))
+            .replace( /require\(['"]\.\/src\/runtime\/validators(?:\.js)?['"]\)/g, req( validatorsDistCjs ))
+            .replace( /require\(['"]\.\.\/src\/runtime\/casing(?:\.js)?['"]\)/g, req( casingDistCjs ))
+            .replace( /require\(['"]\.\/src\/runtime\/casing(?:\.js)?['"]\)/g, req( casingDistCjs ))
+            .replace( /require\(['"]\.\.\/src\/index(?:\.js)?['"]\)/g, req( indexDistCjs ))
+            .replace( /require\(['"]\.\/src\/index(?:\.js)?['"]\)/g, req( indexDistCjs ))
+            .replace( /require\(['"]@webergency-utils\/typechecker['"]\)/g, req( indexDistCjs ));
         const file = path.join( dir, 'main.cjs' );
 
         fs.writeFileSync( file, patched );

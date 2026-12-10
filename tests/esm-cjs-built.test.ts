@@ -2,9 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { createRequire } from 'module';
 import * as path from 'path';
 import * as fs from 'fs';
+import { pathToFileURL } from 'url';
 import { emitAndImport, emitAndRequire, compileAndTransform } from './helpers/compile.js';
 
 const require = createRequire( import.meta.url );
+const importDistEsm = ( relPath: string ) => import( pathToFileURL( path.resolve( relPath )).href );
 
 describe( 'Built ESM and CJS Dual Artifact Testing', () =>
 {
@@ -86,7 +88,7 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
 
     it( 'should dynamically import ESM dist/index.js successfully', async () =>
     {
-        const indexEsm = await import( path.resolve( './dist/index.js' ));
+        const indexEsm = await importDistEsm( './dist/index.js' );
         expect( indexEsm ).toBeDefined();
         expect( typeof indexEsm.validate ).toBe( 'function' );
         expect( typeof indexEsm.is ).toBe( 'function' );
@@ -168,14 +170,14 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
     it( 'should preserve singleton class and validator identity across all ESM and CJS entrypoints', async () =>
     {
         // Arrange & Act (ESM)
-        const indexEsm = await import( path.resolve( './dist/index.js' ));
-        const runtimeEsm = await import( path.resolve( './dist/runtime/index.js' ));
-        const parseEsm = await import( path.resolve( './dist/runtime/parse-runtime.js' ));
-        const serEsm = await import( path.resolve( './dist/runtime/serializer-runtime.js' ));
-        const valEsm = await import( path.resolve( './dist/runtime/validators.js' ));
-        const scEsm = await import( path.resolve( './dist/runtime/schema-compiler.js' ));
-        const unpluginEsm = await import( path.resolve( './dist/unplugin.js' ));
-        const pluginEsm = await import( path.resolve( './dist/plugin.js' ));
+        const indexEsm = await importDistEsm( './dist/index.js' );
+        const runtimeEsm = await importDistEsm( './dist/runtime/index.js' );
+        const parseEsm = await importDistEsm( './dist/runtime/parse-runtime.js' );
+        const serEsm = await importDistEsm( './dist/runtime/serializer-runtime.js' );
+        const valEsm = await importDistEsm( './dist/runtime/validators.js' );
+        const scEsm = await importDistEsm( './dist/runtime/schema-compiler.js' );
+        const unpluginEsm = await importDistEsm( './dist/unplugin.js' );
+        const pluginEsm = await importDistEsm( './dist/plugin.js' );
 
         // Assert (ESM) — root index is macro-only; runtime subpaths share singleton identities
         expect( indexEsm.ParseError ).toBeUndefined();
@@ -264,8 +266,8 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
 
     it( 'should narrow ./vite subpath to export only typecheckerVite and default in both ESM and CJS', async () =>
     {
-        const viteEsm = await import( path.resolve( './dist/vite.js' ));
-        const unpluginEsm = await import( path.resolve( './dist/unplugin.js' ));
+        const viteEsm = await importDistEsm( './dist/vite.js' );
+        const unpluginEsm = await importDistEsm( './dist/unplugin.js' );
 
         expect( Object.keys( viteEsm ).sort()).toEqual([ 'default', 'typecheckerVite' ]);
         expect( typeof viteEsm.typecheckerVite ).toBe( 'function' );
