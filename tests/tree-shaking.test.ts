@@ -3,7 +3,7 @@ import * as esbuild from 'esbuild';
 import * as fs from 'fs';
 import * as path from 'path';
 import ts from 'typescript';
-import { getEsmTransformer } from './helpers/compile.js';
+import { getEsmTransformer, emitAndImport, emitAndRequire } from './helpers/compile.js';
 
 function transformEsm( source: string, name: string ): string
 {
@@ -56,7 +56,7 @@ function transformEsm( source: string, name: string ): string
     return emitted;
 }
 
-async function bundleEsm( jsCode: string, minify: boolean = false ): Promise<{ code : string, bytes : number, inputs : string[] }>
+async function bundleEsm( jsCode: string, minify: boolean = false ): Promise<{ code : string, bytes : number, inputs : string[], emittedInputs : string[] }>
 {
     const res = await esbuild.build({
         stdin :
@@ -74,11 +74,13 @@ async function bundleEsm( jsCode: string, minify: boolean = false ): Promise<{ c
     });
 
     const out = res.outputFiles[0];
+    const outMeta = Object.values( res.metafile.outputs )[0];
 
     return {
-        code   : out.text,
-        bytes  : out.contents.length,
-        inputs : Object.keys( res.metafile.inputs )
+        code          : out.text,
+        bytes         : out.contents.length,
+        inputs        : Object.keys( res.metafile.inputs ),
+        emittedInputs : Object.keys( outMeta?.inputs ?? {})
     };
 }
 
@@ -100,40 +102,147 @@ const FORBIDDEN_UNUSED_SYMBOLS =
     'formatCasing'
 ];
 
-describe( 'Tree-shaking and zero-eager root bundle', () =>
+describe( 'Tree-shaking and zero-side-effect root re-exports', () =>
 {
-    it( 'keeps root dist/index.js lightweight (< 5 KB) with zero static imports of heavy runtime chunks', async() =>
+    it( 'keeps root dist/index.js lightweight (< 5 KB) with pure external re-exports and no inlined runtime code', () =>
     {
         const indexPath = path.resolve( './dist/index.js' );
         const indexCjsPath = path.resolve( './dist/index.cjs' );
         const indexSrc = fs.readFileSync( indexPath, 'utf8' );
         const indexCjsSrc = fs.readFileSync( indexCjsPath, 'utf8' );
 
-        expect( indexSrc ).not.toMatch( /^\s*(?:import|export\s+\*\s+from)\s+/m );
-        expect( indexSrc ).not.toContain( './runtime/' );
-        expect( indexCjsSrc ).not.toContain( 'require("./runtime/' );
-        expect( indexCjsSrc ).not.toContain( "require('./runtime/" );
+        expect( Buffer.byteLength( indexSrc, 'utf8' )).toBeLessThan( 5 * 1024 );
+        expect( indexSrc ).toContain( './runtime/casing.js' );
+        expect( indexSrc ).toContain( './runtime/formats.js' );
+        expect( indexSrc ).toContain( './runtime/schema-compiler.js' );
+        expect( indexSrc ).not.toContain( 'casingCache' );
+        expect( indexSrc ).not.toContain( 'BUILTIN_FORMATS' );
+        expect( indexSrc ).not.toContain( 'compileSchema(' );
+        expect( indexCjsSrc ).toContain( 'require("./runtime/casing.cjs")' );
+        expect( indexCjsSrc ).toContain( 'require("./runtime/formats.cjs")' );
+        expect( indexCjsSrc ).toContain( 'require("./runtime/schema-compiler.cjs")' );
+    });
 
-        const rootBundle = await esbuild.build({
-            stdin :
-            {
-                contents   : 'import * as tc from "./dist/index.js"; export { tc };',
-                resolveDir : process.cwd(),
-                loader     : 'js'
-            },
-            bundle      : true,
-            treeShaking : false,
-            format      : 'esm',
-            write       : false,
-            metafile    : true
-        });
+    it( 'tree-shakes root import of convertPropertyCasing to only dist/runtime/casing.js (~5 KB)', async() =>
+    {
+        const entry = `
+            import { convertPropertyCasing } from '@webergency-utils/typechecker';
+            export const toSnake = ( x ) => convertPropertyCasing( x, 'snake_case' );
+        `;
+        const unminified = await bundleEsm( entry, false );
+        const minified = await bundleEsm( entry, true );
 
-        const distInputs = Object.entries( rootBundle.metafile.inputs )
-            .filter(([ key ]) => key.startsWith( 'dist/' ));
-        const totalBytes = distInputs.reduce(( sum, [ , info ]) => sum + info.bytes, 0 );
+        expect( unminified.emittedInputs.filter( f => f.startsWith( 'dist/' ))).toEqual([ 'dist/runtime/casing.js' ]);
+        expect( unminified.bytes ).toBeLessThan( 6 * 1024 );
+        expect( minified.bytes ).toBeLessThan( 3 * 1024 );
 
-        expect( distInputs.map(([ key ]) => key )).toEqual([ 'dist/index.js' ]);
-        expect( totalBytes ).toBeLessThan( 5 * 1024 );
+        for( const forbidden of [
+            'schema-compiler',
+            'validators.js',
+            'parse-runtime',
+            'serializer-runtime',
+            'formats.js',
+            'sources.js',
+            'deep-equal',
+            'clone-runtime',
+            'random-runtime',
+            'errors.js',
+            'compileSchema',
+            'isFormatValid',
+            'extractFormDataObject',
+            'deepEqual',
+            'ZodLikeError',
+            'ParseError',
+            'SerializationError'
+        ])
+        {
+            expect( unminified.code, `Unexpected symbol "${forbidden}" in convertPropertyCasing bundle` ).not.toContain( forbidden );
+        }
+    });
+
+    it( 'tree-shakes root import of registerFormat to only dist/runtime/formats.js (< 1 KB)', async() =>
+    {
+        const entry = `
+            import { registerFormat } from '@webergency-utils/typechecker';
+            export const reg = () => registerFormat( 'custom-id', ( v ) => v.startsWith( 'id_' ));
+        `;
+        const unminified = await bundleEsm( entry, false );
+        const minified = await bundleEsm( entry, true );
+
+        expect( unminified.emittedInputs.filter( f => f.startsWith( 'dist/' ))).toEqual([ 'dist/runtime/formats.js' ]);
+        expect( unminified.bytes ).toBeLessThan( 2 * 1024 );
+        expect( minified.bytes ).toBeLessThan( 1024 );
+
+        for( const forbidden of [
+            'casing.js',
+            'schema-compiler',
+            'validators.js',
+            'parse-runtime',
+            'serializer-runtime',
+            'sources.js',
+            'deep-equal',
+            'clone-runtime',
+            'random-runtime',
+            'errors.js',
+            'formatCasing',
+            'convertPropertyCasing',
+            'compileSchema',
+            'extractFormDataObject',
+            'deepEqual',
+            'ZodLikeError',
+            'ParseError',
+            'SerializationError'
+        ])
+        {
+            expect( unminified.code, `Unexpected symbol "${forbidden}" in registerFormat bundle` ).not.toContain( forbidden );
+        }
+    });
+
+    it( 'strips macro validate while keeping convertPropertyCasing intact on mixed root imports (ESM + CJS)', async() =>
+    {
+        const transformed = transformEsm( `
+            import { validate, convertPropertyCasing } from '@webergency-utils/typechecker';
+            export const check = ( x: unknown ) => validate<{ id: number; name: string }>( x );
+            export const toSnake = ( x: { firstName: string } ) => convertPropertyCasing( x, 'snake_case' );
+        `, 'virtual_ts_mixed_root' );
+
+        expect( transformed ).toContain( 'from "@webergency-utils/typechecker/runtime/validators"' );
+        expect( transformed ).toMatch( /import\s*\{\s*convertPropertyCasing\s*\}\s*from\s*['"]@webergency-utils\/typechecker['"]/ );
+        expect( transformed ).not.toMatch( /import\s*\{[^}]*\bvalidate\b[^}]*\}\s*from\s*['"]@webergency-utils\/typechecker['"]/ );
+
+        const unminified = await bundleEsm( transformed, false );
+        const distEmitted = unminified.emittedInputs.filter( f => f.startsWith( 'dist/' )).sort();
+
+        expect( distEmitted ).toEqual([ 'dist/runtime/casing.js', 'dist/runtime/path.js', 'dist/runtime/transform.js', 'dist/runtime/validators.js' ]);
+        expect( unminified.code ).not.toContain( 'schema-compiler' );
+        expect( unminified.code ).not.toContain( 'parse-runtime' );
+        expect( unminified.code ).not.toContain( 'serializer-runtime' );
+        expect( unminified.code ).not.toContain( 'isFormatValid' );
+        expect( unminified.code ).not.toContain( 'extractFormDataObject' );
+        expect( unminified.code ).not.toContain( 'deepEqual' );
+        expect( unminified.code ).not.toContain( 'ZodLikeError' );
+
+        const e2eSource = `
+            import { validate, convertPropertyCasing } from '../src/index.js';
+            export const check = ( x: unknown ) => validate<{ id: number; name: string }>( x );
+            export const toSnake = ( x: { firstName: string } ) => convertPropertyCasing( x, 'snake_case' );
+        `;
+        const esmMod = await emitAndImport<{
+            check   : ( x: unknown ) => { success : boolean, data? : { id : number, name : string } }
+            toSnake : ( x: { firstName : string }) => { first_name : string }
+        }>( e2eSource, 'mixed_root_esm' );
+        const cjsMod = emitAndRequire<{
+            check   : ( x: unknown ) => { success : boolean, data? : { id : number, name : string } }
+            toSnake : ( x: { firstName : string }) => { first_name : string }
+        }>( e2eSource, 'mixed_root_cjs' );
+
+        expect( esmMod.check({ id : 1, name : 'Ada' })).toEqual({ success : true, data : { id : 1, name : 'Ada' }, errors : [] });
+        expect( esmMod.check({ id : 'bad', name : 'Ada' }).success ).toBe( false );
+        expect( esmMod.toSnake({ firstName : 'Ada' })).toEqual({ first_name : 'Ada' });
+
+        expect( cjsMod.check({ id : 1, name : 'Ada' })).toEqual({ success : true, data : { id : 1, name : 'Ada' }, errors : [] });
+        expect( cjsMod.check({ id : 'bad', name : 'Ada' }).success ).toBe( false );
+        expect( cjsMod.toSnake({ firstName : 'Ada' })).toEqual({ first_name : 'Ada' });
     });
 
     it( 'tree-shakes AOT is<{ id: number; name: string }>(x) to a tiny bundle and drops unused runtime modules', async() =>

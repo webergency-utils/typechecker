@@ -8,6 +8,30 @@ import { emitAndImport, emitAndRequire, compileAndTransform } from './helpers/co
 const require = createRequire( import.meta.url );
 const importDistEsm = ( relPath: string ) => import( pathToFileURL( path.resolve( relPath )).href );
 
+const PUBLIC_ROOT_HELPERS = [
+    'convertPropertyCasing',
+    'formatCasing',
+    'validateSchema',
+    'isSchema',
+    'assertSchema',
+    'assertGuardSchema',
+    'compileSchema',
+    'getOrCompileSchema',
+    'validateAsync',
+    'formatValidationErrors',
+    'groupErrorsByPath',
+    'ZodLikeError',
+    'toZodIssues',
+    'toStandardSchemaIssues',
+    'registerFormat',
+    'unregisterFormat',
+    'hasFormat',
+    'clearCustomFormats',
+    'ParseError',
+    'parseAsync',
+    'SerializationError'
+] as const;
+
 describe( 'Built ESM and CJS Dual Artifact Testing', () =>
 {
     it( 'should ensure built dist files exist for both ESM (.js) and CJS (.cjs)', () =>
@@ -65,9 +89,15 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
         expect( typeof indexCjs.validate ).toBe( 'function' );
         expect( typeof indexCjs.is ).toBe( 'function' );
         expect( typeof indexCjs.assert ).toBe( 'function' );
-        expect( indexCjs.compileSchema ).toBeUndefined();
+
+        for( const name of PUBLIC_ROOT_HELPERS )
+        {
+            expect( typeof indexCjs[name], `Expected root CJS export "${name}" to be a function` ).toBe( 'function' );
+        }
+
         expect( indexCjs.validators ).toBeUndefined();
         expect( indexCjs.extractFormDataObject ).toBeUndefined();
+        expect( indexCjs.vString ).toBeUndefined();
     });
 
     it( 'should require CommonJS dist/transformer.cjs successfully', () =>
@@ -93,9 +123,15 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
         expect( typeof indexEsm.validate ).toBe( 'function' );
         expect( typeof indexEsm.is ).toBe( 'function' );
         expect( typeof indexEsm.assert ).toBe( 'function' );
-        expect( indexEsm.compileSchema ).toBeUndefined();
+
+        for( const name of PUBLIC_ROOT_HELPERS )
+        {
+            expect( typeof indexEsm[name], `Expected root ESM export "${name}" to be a function` ).toBe( 'function' );
+        }
+
         expect( indexEsm.validators ).toBeUndefined();
         expect( indexEsm.extractFormDataObject ).toBeUndefined();
+        expect( indexEsm.vString ).toBeUndefined();
     });
 
     it( 'should transform and execute validation identically in ESM and CJS modes', async () =>
@@ -175,21 +211,34 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
         const parseEsm = await importDistEsm( './dist/runtime/parse-runtime.js' );
         const serEsm = await importDistEsm( './dist/runtime/serializer-runtime.js' );
         const valEsm = await importDistEsm( './dist/runtime/validators.js' );
+        const errEsm = await importDistEsm( './dist/runtime/errors.js' );
+        const fmtEsm = await importDistEsm( './dist/runtime/formats.js' );
+        const casingEsm = await importDistEsm( './dist/runtime/casing.js' );
         const scEsm = await importDistEsm( './dist/runtime/schema-compiler.js' );
         const unpluginEsm = await importDistEsm( './dist/unplugin.js' );
         const pluginEsm = await importDistEsm( './dist/plugin.js' );
 
-        // Assert (ESM) — root index is macro-only; runtime subpaths share singleton identities
-        expect( indexEsm.ParseError ).toBeUndefined();
+        // Assert (ESM) — root re-exports preserve exact singleton identities with /runtime/* subpaths
+        expect( indexEsm.ParseError ).toBe( parseEsm.ParseError );
         expect( runtimeEsm.ParseError ).toBe( parseEsm.ParseError );
-        expect( indexEsm.SerializationError ).toBeUndefined();
+        expect( indexEsm.parseAsync ).toBe( parseEsm.parseAsync );
+        expect( indexEsm.SerializationError ).toBe( serEsm.SerializationError );
         expect( runtimeEsm.SerializationError ).toBe( serEsm.SerializationError );
-        expect( indexEsm.ZodLikeError ).toBeUndefined();
+        expect( indexEsm.ZodLikeError ).toBe( errEsm.ZodLikeError );
         expect( runtimeEsm.ZodLikeError ).toBe( valEsm.ZodLikeError );
+        expect( indexEsm.toZodIssues ).toBe( errEsm.toZodIssues );
+        expect( indexEsm.toStandardSchemaIssues ).toBe( errEsm.toStandardSchemaIssues );
+        expect( indexEsm.registerFormat ).toBe( fmtEsm.registerFormat );
+        expect( indexEsm.convertPropertyCasing ).toBe( casingEsm.convertPropertyCasing );
+        expect( indexEsm.formatCasing ).toBe( casingEsm.formatCasing );
+        expect( indexEsm.validateAsync ).toBe( valEsm.validateAsync );
+        expect( indexEsm.formatValidationErrors ).toBe( valEsm.formatValidationErrors );
+        expect( indexEsm.groupErrorsByPath ).toBe( valEsm.groupErrorsByPath );
+        expect( indexEsm.compileSchema ).toBe( scEsm.compileSchema );
+        expect( indexEsm.validateSchema ).toBe( scEsm.validateSchema );
+        expect( runtimeEsm.compileSchema ).toBe( scEsm.compileSchema );
         expect( indexEsm.validators ).toBeUndefined();
         expect( runtimeEsm.validators ).toBe( valEsm.validators );
-        expect( indexEsm.compileSchema ).toBeUndefined();
-        expect( runtimeEsm.compileSchema ).toBe( scEsm.compileSchema );
         expect( valEsm.compileSchema ).toBeUndefined();
         expect( typeof unpluginEsm.typecheckerVite ).toBe( 'function' );
         expect( typeof pluginEsm.default ).toBe( 'function' );
@@ -200,31 +249,42 @@ describe( 'Built ESM and CJS Dual Artifact Testing', () =>
         const parseCjs = require( path.resolve( './dist/runtime/parse-runtime.cjs' ));
         const serCjs = require( path.resolve( './dist/runtime/serializer-runtime.cjs' ));
         const valCjs = require( path.resolve( './dist/runtime/validators.cjs' ));
+        const errCjs = require( path.resolve( './dist/runtime/errors.cjs' ));
+        const fmtCjs = require( path.resolve( './dist/runtime/formats.cjs' ));
+        const casingCjs = require( path.resolve( './dist/runtime/casing.cjs' ));
         const scCjs = require( path.resolve( './dist/runtime/schema-compiler.cjs' ));
         const unpluginCjs = require( path.resolve( './dist/unplugin.cjs' ));
 
         // Assert (CJS)
-        expect( indexCjs.ParseError ).toBeUndefined();
+        expect( indexCjs.ParseError ).toBe( parseCjs.ParseError );
         expect( runtimeCjs.ParseError ).toBe( parseCjs.ParseError );
-        expect( indexCjs.SerializationError ).toBeUndefined();
+        expect( indexCjs.parseAsync ).toBe( parseCjs.parseAsync );
+        expect( indexCjs.SerializationError ).toBe( serCjs.SerializationError );
         expect( runtimeCjs.SerializationError ).toBe( serCjs.SerializationError );
-        expect( indexCjs.ZodLikeError ).toBeUndefined();
+        expect( indexCjs.ZodLikeError ).toBe( errCjs.ZodLikeError );
         expect( runtimeCjs.ZodLikeError ).toBe( valCjs.ZodLikeError );
+        expect( indexCjs.toZodIssues ).toBe( errCjs.toZodIssues );
+        expect( indexCjs.toStandardSchemaIssues ).toBe( errCjs.toStandardSchemaIssues );
+        expect( indexCjs.registerFormat ).toBe( fmtCjs.registerFormat );
+        expect( indexCjs.convertPropertyCasing ).toBe( casingCjs.convertPropertyCasing );
+        expect( indexCjs.formatCasing ).toBe( casingCjs.formatCasing );
+        expect( indexCjs.validateAsync ).toBe( valCjs.validateAsync );
+        expect( indexCjs.formatValidationErrors ).toBe( valCjs.formatValidationErrors );
+        expect( indexCjs.groupErrorsByPath ).toBe( valCjs.groupErrorsByPath );
+        expect( indexCjs.compileSchema ).toBe( scCjs.compileSchema );
+        expect( indexCjs.validateSchema ).toBe( scCjs.validateSchema );
+        expect( runtimeCjs.compileSchema ).toBe( scCjs.compileSchema );
         expect( indexCjs.validators ).toBeUndefined();
         expect( runtimeCjs.validators ).toBe( valCjs.validators );
-        expect( indexCjs.compileSchema ).toBeUndefined();
-        expect( runtimeCjs.compileSchema ).toBe( scCjs.compileSchema );
         expect( valCjs.compileSchema ).toBeUndefined();
         expect( typeof unpluginCjs.typecheckerVite ).toBe( 'function' );
     });
 
-    it( 'should satisfy instanceof ParseError and SerializationError when caught from AOT macros', async () =>
+    it( 'should satisfy instanceof ParseError and SerializationError when imported directly from root alongside AOT macros', async () =>
     {
         // Arrange
         const code = `
-            import { parse, stringify } from '../src/index.js';
-            import { ParseError } from '../src/runtime/parse-runtime.js';
-            import { SerializationError } from '../src/runtime/serializer-runtime.js';
+            import { parse, stringify, ParseError, SerializationError } from '../src/index.js';
 
             export interface Item { id: number; }
 

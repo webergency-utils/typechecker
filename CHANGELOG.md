@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-11
+
+### Changed
+- **Tree-shakeable root re-exports for all public user-facing runtime helpers**: Restored direct root exports on `@webergency-utils/typechecker` for `convertPropertyCasing`, `formatCasing`, `validateSchema`, `isSchema`, `assertSchema`, `assertGuardSchema`, `compileSchema`, `getOrCompileSchema`, `validateAsync`, `formatValidationErrors`, `groupErrorsByPath`, `ZodLikeError`, `toZodIssues`, `toStandardSchemaIssues`, `registerFormat`, `unregisterFormat`, `hasFormat`, `clearCustomFormats`, `ParseError`, `parseAsync`, and `SerializationError` (plus `type CompileSchemaOptions`), implemented as zero-side-effect named re-exports from their narrow `/runtime/*` subpaths. Bundlers (esbuild, Rollup, Vite, Webpack) continue to tree-shake unused helpers down to 0 bytes under `"sideEffects": false`, AOT mixed imports (`import { validate, convertPropertyCasing } from '@webergency-utils/typechecker'`) strip rewritten macros while keeping runtime helpers intact, and all `/runtime/*` subpaths remain available for direct imports with identical ESM/CJS singleton identities.
+
 ## [0.12.0] - 2026-12-10
 
 ### Breaking Changes

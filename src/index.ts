@@ -51,7 +51,43 @@ import type { CompiledCloner, CompiledPruner } from './runtime/clone-runtime.js'
 import type { CompiledRandomGenerator, Rng } from './runtime/random-runtime.js';
 import type { JsonReviver, JsonReplacer, TransformFn, TransformContext } from './runtime/transform.js';
 import type { CasingFormat } from './runtime/casing.js';
+import type { CompileSchemaOptions } from './runtime/schema-compiler.js';
 export type * from './runtime/casing.js';
+export {
+    convertPropertyCasing,
+    formatCasing
+} from './runtime/casing.js';
+export {
+    isSchema,
+    assertSchema,
+    assertGuardSchema,
+    validateSchema,
+    compileSchema,
+    getOrCompileSchema
+} from './runtime/schema-compiler.js';
+export {
+    validateAsync,
+    groupErrorsByPath,
+    formatValidationErrors
+} from './runtime/validators.js';
+export {
+    toZodIssues,
+    ZodLikeError,
+    toStandardSchemaIssues
+} from './runtime/errors.js';
+export {
+    registerFormat,
+    unregisterFormat,
+    hasFormat,
+    clearCustomFormats
+} from './runtime/formats.js';
+export {
+    ParseError,
+    parseAsync
+} from './runtime/parse-runtime.js';
+export {
+    SerializationError
+} from './runtime/serializer-runtime.js';
 
 const TRANSFORMER_MISSING =
     'Typechecker transformer was not applied. Register { "transform": "@webergency-utils/typechecker/transformer" } in tsconfig plugins (requires ts-patch), or configure the built-in bundler plugin (@webergency-utils/typechecker/vite, /rollup, /webpack, or /esbuild).';
@@ -122,6 +158,7 @@ export type {
     JsonSchemaOptions,
     SchemaValidator,
     CompiledSchema,
+    CompileSchemaOptions,
     CompiledValidator,
     SchemaAnnotationFrame,
     StandardSchemaV1,

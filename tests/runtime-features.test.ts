@@ -716,14 +716,18 @@ describe( 'Runtime features & optimizations', () =>
 
     describe( '6. Public entrypoint re-exports', () =>
     {
-        it( 'exposes all runtime helpers from the runtime barrel while keeping root entrypoint macro-only', () =>
+        it( 'exposes public user-facing runtime helpers from both root and runtime barrel while keeping internals off root', () =>
         {
-            expect(( rootEntry as Record<string, unknown> ).formatValidationErrors ).toBeUndefined();
-            expect(( rootEntry as Record<string, unknown> ).registerFormat ).toBeUndefined();
-            expect(( rootEntry as Record<string, unknown> ).validateAsync ).toBeUndefined();
-            expect(( rootEntry as Record<string, unknown> ).parseAsync ).toBeUndefined();
-            expect(( rootEntry as Record<string, unknown> ).compileSchema ).toBeUndefined();
-            expect(( rootEntry as Record<string, unknown> ).convertPropertyCasing ).toBeUndefined();
+            expect( rootEntry.formatValidationErrors ).toBe( formatValidationErrors );
+            expect( rootEntry.registerFormat ).toBe( registerFormat );
+            expect( rootEntry.unregisterFormat ).toBe( unregisterFormat );
+            expect( rootEntry.hasFormat ).toBe( hasFormat );
+            expect( rootEntry.clearCustomFormats ).toBe( clearCustomFormats );
+            expect( rootEntry.validateAsync ).toBe( validateAsync );
+            expect( rootEntry.parseAsync ).toBe( parseAsync );
+            expect( typeof rootEntry.compileSchema ).toBe( 'function' );
+            expect( typeof rootEntry.convertPropertyCasing ).toBe( 'function' );
+            expect(( rootEntry as Record<string, unknown> ).validators ).toBeUndefined();
 
             expect( runtimeEntry.formatValidationErrors ).toBe( formatValidationErrors );
             expect( runtimeEntry.registerFormat ).toBe( registerFormat );
