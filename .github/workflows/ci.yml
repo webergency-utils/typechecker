@@ -86,7 +86,18 @@ jobs:
         run: npm run build
 
       - name: Install TypeScript ${{ matrix.typescript-version }}
-        run: npm install --no-save --legacy-peer-deps "typescript@${{ matrix.typescript-version }}"
+        run: |
+          rm -rf /tmp/ts-swap
+          mkdir -p /tmp/ts-swap
+          npm install --prefix /tmp/ts-swap --no-save "typescript@${{ matrix.typescript-version }}"
+          rm -rf node_modules/typescript node_modules/@typescript/typescript-*
+          cp -R /tmp/ts-swap/node_modules/typescript node_modules/typescript
+          if [ -d /tmp/ts-swap/node_modules/@typescript ]; then
+            mkdir -p node_modules/@typescript
+            cp -R /tmp/ts-swap/node_modules/@typescript/. node_modules/@typescript/
+          fi
+          rm -rf /tmp/ts-swap
+          node -p "'Installed TypeScript ' + require('./node_modules/typescript/package.json').version"
 
       - name: Run tests (TypeScript ${{ matrix.typescript-version }})
         run: npx vitest run
