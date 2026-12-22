@@ -142,13 +142,65 @@ interface SyntheticTypeMeta
     id     : number
 }
 
+interface Ts7CheckerCache
+{
+    properties  : WeakMap<object, readonly any[]>
+    typeStrings : WeakMap<object, string>
+    indexInfos  : WeakMap<object, readonly NormalizedIndexInfo[]>
+    isArray     : WeakMap<object, boolean>
+    isTuple     : WeakMap<object, boolean>
+    jsDocTags   : WeakMap<object, readonly JsDocTagEntry[]>
+    docComments : WeakMap<object, string>
+}
+
 const SYNTHETIC_TYPES = new WeakMap<object, SyntheticTypeMeta>();
 const WRAPPED_TYPES = new WeakMap<object, any>();
 const JSDOC_TYPE_NODES = new WeakMap<object, any>();
 const RESOLVED_DECLS_CACHE = new WeakMap<object, readonly any[]>();
 const RESOLVED_VALUE_DECL_CACHE = new WeakMap<object, any>();
+const TS7_CHECKER_CACHES = new WeakMap<object, Ts7CheckerCache>();
+const TS7_SYMBOL_EXPORTS_CACHE = new WeakMap<object, ReadonlyMap<string, any> | undefined>();
+const TS7_SYMBOL_MEMBERS_CACHE = new WeakMap<object, ReadonlyMap<string, any> | undefined>();
 const EMIT_FLAGS_MAP = new WeakMap<object, number>();
 let nextSyntheticTypeId = -1;
+
+const getTs7CheckerCache = ( checker: any ): Ts7CheckerCache | undefined =>
+{
+    if( !isTs7 || !checker || typeof checker !== 'object' ){ return undefined }
+
+    let cache = TS7_CHECKER_CACHES.get( checker );
+
+    if( !cache )
+    {
+        cache =
+        {
+            properties  : new WeakMap(),
+            typeStrings : new WeakMap(),
+            indexInfos  : new WeakMap(),
+            isArray     : new WeakMap(),
+            isTuple     : new WeakMap(),
+            jsDocTags   : new WeakMap(),
+            docComments : new WeakMap()
+        };
+        TS7_CHECKER_CACHES.set( checker, cache );
+    }
+
+    return cache;
+};
+
+const isCacheableTs7Type = ( rawType: any, innerType: any ): boolean =>
+{
+    if( !isTs7 || !rawType || typeof rawType !== 'object' || !innerType || typeof innerType !== 'object' )
+    {
+        return false;
+    }
+
+    if( WRAPPED_TYPES.has( rawType ) || SYNTHETIC_TYPES.has( innerType )){ return false }
+
+    if( getJsDocTypeNode( rawType ) || getJsDocTypeNode( innerType )){ return false }
+
+    return typeof innerType.id === 'number';
+};
 
 // Dynamic specifier strings prevent tsup/esbuild from statically resolving or bundling typescript/* subpaths.
 const SPEC_TS = 'typescript';
@@ -1084,7 +1136,20 @@ export const getSymbolExports = ( symbol: any ): ReadonlyMap<string, any> | unde
 
     if( isTs7 )
     {
-        return typeof symbol.getExports === 'function' ? symbol.getExports() : symbol.exports;
+        if( typeof symbol === 'object' && typeof symbol.getExports === 'function' )
+        {
+            if( TS7_SYMBOL_EXPORTS_CACHE.has( symbol ))
+            {
+                return TS7_SYMBOL_EXPORTS_CACHE.get( symbol );
+            }
+
+            const result = symbol.getExports();
+            TS7_SYMBOL_EXPORTS_CACHE.set( symbol, result );
+
+            return result;
+        }
+
+        return symbol.exports;
     }
 
     return symbol.exports;
@@ -1096,7 +1161,20 @@ export const getSymbolMembers = ( symbol: any ): ReadonlyMap<string, any> | unde
 
     if( isTs7 )
     {
-        return typeof symbol.getMembers === 'function' ? symbol.getMembers() : symbol.members;
+        if( typeof symbol === 'object' && typeof symbol.getMembers === 'function' )
+        {
+            if( TS7_SYMBOL_MEMBERS_CACHE.has( symbol ))
+            {
+                return TS7_SYMBOL_MEMBERS_CACHE.get( symbol );
+            }
+
+            const result = symbol.getMembers();
+            TS7_SYMBOL_MEMBERS_CACHE.set( symbol, result );
+
+            return result;
+        }
+
+        return symbol.members;
     }
 
     return symbol.members;
@@ -1108,11 +1186,25 @@ export const getDocumentationComment = ( symbol: any, checker: any ): string =>
 
     if( isTs7 )
     {
-        const doc = typeof checker.getDocumentationCommentOfSymbol === 'function'
+        const hasCheckerMethod = typeof checker.getDocumentationCommentOfSymbol === 'function';
+        const cache = hasCheckerMethod && typeof symbol === 'object' ? getTs7CheckerCache( checker ) : undefined;
+
+        if( cache && cache.docComments.has( symbol ))
+        {
+            return cache.docComments.get( symbol )!;
+        }
+
+        const doc = hasCheckerMethod
             ? checker.getDocumentationCommentOfSymbol( symbol )
             : symbol.getDocumentationComment?.( checker );
+        const result = displayPartsToString( doc );
 
-        return displayPartsToString( doc );
+        if( cache )
+        {
+            cache.docComments.set( symbol, result );
+        }
+
+        return result;
     }
 
     return displayPartsToString( symbol.getDocumentationComment( checker ));
@@ -1122,11 +1214,37 @@ export const getJsDocTagsOfSymbol = ( symbol: any, checker: any ): readonly JsDo
 {
     if( !symbol || !checker ){ return [] }
 
-    const rawTags = isTs7
-        ? ( typeof checker.getJsDocTagsOfSymbol === 'function'
+    if( isTs7 )
+    {
+        const hasCheckerMethod = typeof checker.getJsDocTagsOfSymbol === 'function';
+        const cache = hasCheckerMethod && typeof symbol === 'object' ? getTs7CheckerCache( checker ) : undefined;
+
+        if( cache && cache.jsDocTags.has( symbol ))
+        {
+            return cache.jsDocTags.get( symbol )!;
+        }
+
+        const rawTags = hasCheckerMethod
             ? checker.getJsDocTagsOfSymbol( symbol )
-            : symbol.getJsDocTags?.( checker ))
-        : symbol.getJsDocTags( checker );
+            : symbol.getJsDocTags?.( checker );
+        const result: readonly JsDocTagEntry[] = !rawTags || rawTags.length === 0
+            ? []
+            : rawTags.map(( tag: any ) =>
+            {
+                const text = tag.text === undefined ? undefined : displayPartsToString( tag.text );
+
+                return text === undefined ? { name : tag.name } : { name : tag.name, text };
+            });
+
+        if( cache )
+        {
+            cache.jsDocTags.set( symbol, result );
+        }
+
+        return result;
+    }
+
+    const rawTags = symbol.getJsDocTags( checker );
 
     if( !rawTags || rawTags.length === 0 ){ return [] }
 
@@ -1716,12 +1834,30 @@ export const getPropertiesOfType = ( checker: any, type: any ): readonly any[] =
 
     if( !inner || SYNTHETIC_TYPES.has( inner )){ return [] }
 
-    if( typeof checker?.getPropertiesOfType === 'function' )
+    const cache = isCacheableTs7Type( type, inner ) ? getTs7CheckerCache( checker ) : undefined;
+
+    if( cache && cache.properties.has( inner ))
     {
-        return checker.getPropertiesOfType( inner ) ?? [];
+        return cache.properties.get( inner )!;
     }
 
-    return typeof inner.getProperties === 'function' ? ( inner.getProperties() ?? []) : [];
+    let result: readonly any[];
+
+    if( typeof checker?.getPropertiesOfType === 'function' )
+    {
+        result = checker.getPropertiesOfType( inner ) ?? [];
+    }
+    else
+    {
+        result = typeof inner.getProperties === 'function' ? ( inner.getProperties() ?? []) : [];
+    }
+
+    if( cache )
+    {
+        cache.properties.set( inner, result );
+    }
+
+    return result;
 };
 
 export const getPropertyOfType = ( checker: any, type: any, name: string ): any | undefined =>
@@ -1761,6 +1897,13 @@ export const getIndexInfosOfType = ( checker: any, type: any ): readonly Normali
 
     if( !inner || SYNTHETIC_TYPES.has( inner )){ return [] }
 
+    const cache = isCacheableTs7Type( type, inner ) ? getTs7CheckerCache( checker ) : undefined;
+
+    if( cache && cache.indexInfos.has( inner ))
+    {
+        return cache.indexInfos.get( inner )!;
+    }
+
     let rawInfos: readonly any[] = [];
 
     if( typeof checker?.getIndexInfosOfType === 'function' )
@@ -1772,7 +1915,14 @@ export const getIndexInfosOfType = ( checker: any, type: any ): readonly Normali
         rawInfos = inner.getIndexInfos() ?? [];
     }
 
-    return rawInfos.map( normalizeIndexInfo ).filter( Boolean ) as NormalizedIndexInfo[];
+    const result = rawInfos.map( normalizeIndexInfo ).filter( Boolean ) as NormalizedIndexInfo[];
+
+    if( cache )
+    {
+        cache.indexInfos.set( inner, result );
+    }
+
+    return result;
 };
 
 export const getIndexInfoOfType = ( checker: any, type: any, kind: number ): NormalizedIndexInfo | undefined =>
@@ -1896,7 +2046,21 @@ export const isArrayType = ( checker: any, type: any ): boolean =>
 
     if( !inner || SYNTHETIC_TYPES.has( inner ) || typeof checker?.isArrayType !== 'function' ){ return false }
 
-    return checker.isArrayType( inner );
+    const cache = isCacheableTs7Type( type, inner ) ? getTs7CheckerCache( checker ) : undefined;
+
+    if( cache && cache.isArray.has( inner ))
+    {
+        return cache.isArray.get( inner )!;
+    }
+
+    const result = checker.isArrayType( inner );
+
+    if( cache )
+    {
+        cache.isArray.set( inner, result );
+    }
+
+    return result;
 };
 
 export const isTupleType = ( checker: any, type: any ): boolean =>
@@ -1905,7 +2069,21 @@ export const isTupleType = ( checker: any, type: any ): boolean =>
 
     if( !inner || SYNTHETIC_TYPES.has( inner ) || typeof checker?.isTupleType !== 'function' ){ return false }
 
-    return checker.isTupleType( inner );
+    const cache = isCacheableTs7Type( type, inner ) ? getTs7CheckerCache( checker ) : undefined;
+
+    if( cache && cache.isTuple.has( inner ))
+    {
+        return cache.isTuple.get( inner )!;
+    }
+
+    const result = checker.isTupleType( inner );
+
+    if( cache )
+    {
+        cache.isTuple.set( inner, result );
+    }
+
+    return result;
 };
 
 export const typeToString = ( checker: any, type: any, enclosingDeclaration?: any, flags?: number ): string =>
@@ -1923,7 +2101,23 @@ export const typeToString = ( checker: any, type: any, enclosingDeclaration?: an
         return synth.types.map( t => typeToString( checker, t, enclosingDeclaration, flags )).join( sep );
     }
 
-    return checker.typeToString( inner, enclosingDeclaration, flags );
+    const cache = enclosingDeclaration === undefined && flags === undefined && isCacheableTs7Type( type, inner )
+        ? getTs7CheckerCache( checker )
+        : undefined;
+
+    if( cache && cache.typeStrings.has( inner ))
+    {
+        return cache.typeStrings.get( inner )!;
+    }
+
+    const result = checker.typeToString( inner, enclosingDeclaration, flags );
+
+    if( cache )
+    {
+        cache.typeStrings.set( inner, result );
+    }
+
+    return result;
 };
 
 export const isTypeAssignableTo = ( checker: any, source: any, target: any ): boolean =>

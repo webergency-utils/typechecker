@@ -37,6 +37,7 @@ export default defineConfig({
         'src/esbuild.ts',
         'src/webpack.ts',
         'src/webpack-loader.ts',
+        'src/cli.ts',
         'src/runtime/index.ts',
         'src/runtime/validators.ts',
         'src/runtime/errors.ts',
@@ -121,6 +122,12 @@ export default defineConfig({
                     fs.writeFileSync( cjsFile, updated, 'utf8' );
                 }
             }
+        }
+        const cliFile = path.resolve( 'dist/cli.js' );
+
+        if( fs.existsSync( cliFile ))
+        {
+            fs.chmodSync( cliFile, 0o755 );
         }
     }
 });

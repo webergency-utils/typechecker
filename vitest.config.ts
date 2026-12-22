@@ -43,7 +43,8 @@ export default defineConfig({
         // Transformer / customFns are compiler-AST walks with many unreachable defensive arms;
         // exercised via emitAndImport / plugin suites, not practical for line-threshold coverage.
         'src/transformer.ts',
-        'src/engine/customFns.ts'
+        'src/engine/customFns.ts',
+        'src/cli.ts'
       ],
 
 

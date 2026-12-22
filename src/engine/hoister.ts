@@ -329,6 +329,44 @@ class NamedImportRegistry
     }
 }
 
+export interface RuntimeImportRewriter
+{
+    rewriteValidator : ( expr: ts.Expression ) => ts.Expression
+    rewriteRuntime   : ( expr: ts.Expression, domain: RuntimeDomain ) => ts.Expression
+    buildImports     : ( cjsCompat?: boolean ) => { imports : ts.Statement[], locals : ts.Statement[] }
+}
+
+/**
+ * Creates a reusable import rewriter backed by the same `NamedImportRegistry`,
+ * `VALIDATOR_PROP_TARGETS`, and `SHARED_RUNTIME_TARGETS` used by `hoistEmitLocals`.
+ * Rewrites `validators.*` and `__tcRuntime.*` expressions into direct tree-shakeable
+ * named imports (with CJS-safe destructuring when `cjsCompat` is `true`) while avoiding
+ * collisions with bindings present in `existingStatements` or `takenNames`.
+ */
+export function createRuntimeImportRewriter(
+    existingStatements? : readonly ts.Statement[],
+    takenNames?         : ReadonlySet<string>
+): RuntimeImportRewriter
+{
+    const taken = new Set<string>( takenNames );
+
+    if( existingStatements )
+    {
+        for( const name of collectAllBindingNamesFromStatements( existingStatements ))
+        {
+            taken.add( name );
+        }
+    }
+
+    const registry = new NamedImportRegistry( taken );
+
+    return {
+        rewriteValidator : ( expr: ts.Expression ) => rewriteValidatorExpr( expr, registry ),
+        rewriteRuntime   : ( expr: ts.Expression, domain: RuntimeDomain ) => rewriteDomainRuntimeExpr( expr, domain, registry ),
+        buildImports     : ( cjsCompat: boolean = false ) => registry.buildImportDeclarations( cjsCompat )
+    };
+}
+
 export function hoistEmitLocals(
     sourceFile         : ts.SourceFile,
     cache              : Map<string, ts.Expression>,
@@ -951,8 +989,8 @@ function uniqueName( base: string, taken: Set<string> ): string
 }
 
 
-/** Every name bound anywhere in the file, so an injected identifier cannot be shadowed in a nested scope. */
-function collectAllBindingNames( sourceFile: ts.SourceFile ): Set<string>
+/** Every name bound anywhere in the statements, so an injected identifier cannot be shadowed in a nested scope. */
+function collectAllBindingNamesFromStatements( statements: readonly ts.Statement[]): Set<string>
 {
     const names = new Set<string>();
 
@@ -976,9 +1014,18 @@ function collectAllBindingNames( sourceFile: ts.SourceFile ): Set<string>
         forEachChild( node, visit );
     };
 
-    forEachChild( sourceFile, visit );
+    for( const statement of statements )
+    {
+        visit( statement );
+    }
 
     return names;
+}
+
+/** Every name bound anywhere in the file, so an injected identifier cannot be shadowed in a nested scope. */
+function collectAllBindingNames( sourceFile: ts.SourceFile ): Set<string>
+{
+    return collectAllBindingNamesFromStatements( sourceFile.statements );
 }
 
 

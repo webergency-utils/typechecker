@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, vi } from 'vitest';
 import
 {
     isTs7,
@@ -72,6 +72,7 @@ import
     getSymbolDeclarations,
     getSymbolValueDeclaration,
     getSymbolExports,
+    getSymbolMembers,
     getDocumentationComment,
     getJsDocTagsOfSymbol,
     createSyntheticUnionType,
@@ -813,6 +814,188 @@ describe( 'ts-compat program, checker, JSDoc, synthetic types & emitTransformed'
             finally
             {
                 virtProg.dispose();
+            }
+        }
+        finally
+        {
+            session.dispose();
+        }
+    });
+
+    it( 'caches hot read-only IPC queries per checker on TS 7.1 while isolating checkers and skipping synthetic/wrapped/mock values', () =>
+    {
+        const entryFile = path.join( tmpDir, 'cache-sample.ts' );
+        fs.writeFileSync( entryFile, [
+            'export interface Box {',
+            '    /** Box label',
+            '     * @minLength 1',
+            '     */',
+            '    label: string;',
+            '    items: number[];',
+            '    pair: [string, number];',
+            '    [key: string]: unknown;',
+            '}',
+            'export enum Mode { Fast = "fast", Safe = "safe" }',
+            'export class Widget { count = 1; }'
+        ].join( '\n' ), 'utf8' );
+
+        const session = createCompatSession({ cwd : tmpDir });
+
+        try
+        {
+            const compatProg = session.createProgram({
+                rootNames       : [ entryFile ],
+                compilerOptions : {
+                    target           : ScriptTarget.ES2022,
+                    module           : ModuleKind.ESNext,
+                    moduleResolution : ModuleResolutionKind.Bundler,
+                    strict           : true
+                }
+            });
+
+            try
+            {
+                const realChecker = compatProg.checker;
+                const sf = compatProg.getSourceFile( entryFile );
+                let boxNode: any;
+                let modeNode: any;
+                let widgetNode: any;
+                forEachChild( sf, node =>
+                {
+                    if( isInterfaceDeclaration( node ) && node.name.text === 'Box' ){ boxNode = node }
+
+                    if( isEnumDeclaration( node ) && node.name.text === 'Mode' ){ modeNode = node }
+
+                    if( isClassDeclaration( node ) && node.name?.text === 'Widget' ){ widgetNode = node }
+                });
+
+                const boxType = getTypeAtLocation( realChecker, boxNode );
+                const labelSym = getPropertyOfType( realChecker, boxType, 'label' );
+                const itemsType = getTypeOfSymbolAtLocation( realChecker, getPropertyOfType( realChecker, boxType, 'items' ), boxNode );
+                const pairType = getTypeOfSymbolAtLocation( realChecker, getPropertyOfType( realChecker, boxType, 'pair' ), boxNode );
+                const labelDecl = getSymbolDeclarations( labelSym )[0];
+
+                const makeSpyChecker = () => ({
+                    getPropertiesOfType  : vi.fn(( t: any ) => realChecker.getPropertiesOfType( t )),
+                    typeToString         : vi.fn(( t: any, decl?: any, flags?: number ) => realChecker.typeToString( t, decl, flags )),
+                    getIndexInfosOfType  : vi.fn(( t: any ) => realChecker.getIndexInfosOfType( t )),
+                    isArrayType          : vi.fn(( t: any ) => realChecker.isArrayType( t )),
+                    isTupleType          : vi.fn(( t: any ) => realChecker.isTupleType( t )),
+                    getJsDocTagsOfSymbol : isTs7
+                        ? vi.fn(( s: any ) => realChecker.getJsDocTagsOfSymbol( s ))
+                        : undefined,
+                    getDocumentationCommentOfSymbol : isTs7
+                        ? vi.fn(( s: any ) => realChecker.getDocumentationCommentOfSymbol( s ))
+                        : undefined
+                });
+
+                const checkerA = makeSpyChecker();
+                const checkerB = makeSpyChecker();
+
+                const props1 = getPropertiesOfType( checkerA, boxType );
+                const props2 = getPropertiesOfType( checkerA, boxType );
+                expect( props1.length ).toBeGreaterThan( 0 );
+                expect( props2.length ).toBe( props1.length );
+
+                const str1 = typeToString( checkerA, boxType );
+                const str2 = typeToString( checkerA, boxType );
+                expect( str1 ).toBe( str2 );
+
+                const idx1 = getIndexInfosOfType( checkerA, boxType );
+                const idx2 = getIndexInfosOfType( checkerA, boxType );
+                expect( idx1.length ).toBe( 1 );
+                expect( idx2.length ).toBe( 1 );
+
+                expect( isArrayType( checkerA, itemsType )).toBe( true );
+                expect( isArrayType( checkerA, itemsType )).toBe( true );
+                expect( isTupleType( checkerA, pairType )).toBe( true );
+                expect( isTupleType( checkerA, pairType )).toBe( true );
+
+                // Distinct checker must stay isolated
+                expect( getPropertiesOfType( checkerB, boxType ).length ).toBe( props1.length );
+                expect( typeToString( checkerB, boxType )).toBe( str1 );
+                expect( getIndexInfosOfType( checkerB, boxType ).length ).toBe( 1 );
+                expect( isArrayType( checkerB, itemsType )).toBe( true );
+                expect( isTupleType( checkerB, pairType )).toBe( true );
+
+                if( isTs7 )
+                {
+                    expect( checkerA.getPropertiesOfType ).toHaveBeenCalledTimes( 1 );
+                    expect( checkerA.typeToString ).toHaveBeenCalledTimes( 1 );
+                    expect( checkerA.getIndexInfosOfType ).toHaveBeenCalledTimes( 1 );
+                    expect( checkerA.isArrayType ).toHaveBeenCalledTimes( 1 );
+                    expect( checkerA.isTupleType ).toHaveBeenCalledTimes( 1 );
+
+                    expect( checkerB.getPropertiesOfType ).toHaveBeenCalledTimes( 1 );
+                    expect( checkerB.typeToString ).toHaveBeenCalledTimes( 1 );
+                    expect( checkerB.getIndexInfosOfType ).toHaveBeenCalledTimes( 1 );
+                    expect( checkerB.isArrayType ).toHaveBeenCalledTimes( 1 );
+                    expect( checkerB.isTupleType ).toHaveBeenCalledTimes( 1 );
+
+                    // Symbol JSDoc tags & doc comments cached per checker
+                    const tags1 = getJsDocTagsOfSymbol( labelSym, checkerA );
+                    const tags2 = getJsDocTagsOfSymbol( labelSym, checkerA );
+                    expect( tags1 ).toEqual( tags2 );
+                    expect( checkerA.getJsDocTagsOfSymbol ).toHaveBeenCalledTimes( 1 );
+
+                    const doc1 = getDocumentationComment( labelSym, checkerA );
+                    const doc2 = getDocumentationComment( labelSym, checkerA );
+                    expect( doc1 ).toBe( doc2 );
+                    expect( doc1 ).toContain( 'Box label' );
+                    expect( checkerA.getDocumentationCommentOfSymbol ).toHaveBeenCalledTimes( 1 );
+
+                    // JSDoc-wrapped type and synthetic/mock types must NOT hit cache
+                    const wrapped = wrapTypeWithJsDocNode( boxType, labelDecl.type );
+                    typeToString( checkerA, wrapped );
+                    typeToString( checkerA, wrapped );
+                    expect( checkerA.typeToString ).toHaveBeenCalledTimes( 3 );
+
+                    const mockType = { getFlags : () => TypeFlags.BooleanLiteral };
+                    const mockChecker = { typeToString : vi.fn(() => 'true' ) };
+                    typeToString( mockChecker, mockType );
+                    typeToString( mockChecker, mockType );
+                    expect( mockChecker.typeToString ).toHaveBeenCalledTimes( 2 );
+
+                    // Non-default typeToString flags bypass cache
+                    typeToString( checkerA, boxType, undefined, TypeFormatFlags.NoTruncation );
+                    typeToString( checkerA, boxType, undefined, TypeFormatFlags.NoTruncation );
+                    expect( checkerA.typeToString ).toHaveBeenCalledTimes( 5 );
+
+                    // Synthetic union is never cached on checker
+                    const synth = createSyntheticUnionType([ itemsType, pairType ]);
+                    expect( isSyntheticType( synth )).toBe( true );
+                    getPropertiesOfType( checkerA, synth );
+                    expect( checkerA.getPropertiesOfType ).toHaveBeenCalledTimes( 1 );
+
+                    // getSymbolExports / getSymbolMembers WeakMap caching
+                    const modeSym = getSymbolAtLocation( realChecker, modeNode.name );
+                    const modeSymWrapper = { getExports : vi.fn(() => modeSym.getExports()) };
+                    const exp1 = getSymbolExports( modeSymWrapper );
+                    const exp2 = getSymbolExports( modeSymWrapper );
+                    expect( exp1?.size ).toBe( 2 );
+                    expect( exp2 ).toBe( exp1 );
+                    expect( modeSymWrapper.getExports ).toHaveBeenCalledTimes( 1 );
+
+                    const widgetSym = getSymbolAtLocation( realChecker, widgetNode.name );
+                    const widgetSymWrapper = { getMembers : vi.fn(() => widgetSym.getMembers()) };
+                    const mem1 = getSymbolMembers( widgetSymWrapper );
+                    const mem2 = getSymbolMembers( widgetSymWrapper );
+                    expect( mem1?.size ).toBeGreaterThan( 0 );
+                    expect( mem2 ).toBe( mem1 );
+                    expect( widgetSymWrapper.getMembers ).toHaveBeenCalledTimes( 1 );
+                }
+                else
+                {
+                    expect( checkerA.getPropertiesOfType ).toHaveBeenCalledTimes( 2 );
+                    expect( checkerA.typeToString ).toHaveBeenCalledTimes( 2 );
+                    expect( checkerA.getIndexInfosOfType ).toHaveBeenCalledTimes( 2 );
+                    expect( checkerA.isArrayType ).toHaveBeenCalledTimes( 2 );
+                    expect( checkerA.isTupleType ).toHaveBeenCalledTimes( 2 );
+                }
+            }
+            finally
+            {
+                compatProg.dispose();
             }
         }
         finally

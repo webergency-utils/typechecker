@@ -146,6 +146,23 @@ import {
 ```
 
 The plugin runs with `enforce: 'pre'` so AOT macros are transformed before downstream TypeScript/SWC/esbuild transpilers strip type arguments, and emits V3 source maps for both `transpile: false` and `transpile: true`.
+
+### 5. Static Constraint Diagnostics CLI (`typechecker-check`)
+
+Run static constraint diagnostics (`TS90001`/`TS90002`/`TS90003`) directly from the command line on **TypeScript 5.x, 6.x, and 7.1+** (including CI pipelines where classic `tsserver` plugins are not available):
+
+```bash
+# Check a project using its tsconfig.json (exits 1 on violations)
+npx typechecker-check -p tsconfig.json
+
+# Report violations as warnings (exits 0)
+npx typechecker-check -p tsconfig.json --severity warning
+
+# Check specific files directly
+npx typechecker-check src/models.ts src/api.ts
+```
+
+Flags: `-p, --project <path>`, `--severity <error|warning>` (default: `error`), `-h, --help`, `-v, --version`.
 ---
 
 ## Architecture & Internals

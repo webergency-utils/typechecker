@@ -47,6 +47,7 @@ import
 import { buildValidator, generateHash, buildJsonSchema, objectToAst } from './engine/resolver.js';
 export { buildValidator, generateHash, buildJsonSchema } from './engine/resolver.js';
 import { DOMAIN_SENTINELS, hoistEmitLocals } from './engine/hoister.js';
+export { createRuntimeImportRewriter, type RuntimeDomain, type RuntimeImportRewriter } from './engine/hoister.js';
 import { createCustomFunctionScope, type ICustomFunctionScope } from './engine/customFns.js';
 import {
     installStaticConstraintDiagnostics,
@@ -868,7 +869,7 @@ function mayUseSourceExtractors( optsArg: ts.Expression | undefined, checker: ts
     return true;
 }
 
-function isCommonJsEmit( sourceFile: ts.SourceFile, program: any ): boolean
+export function isCommonJsEmit( sourceFile: ts.SourceFile, program: any ): boolean
 {
     const mod = program.getCompilerOptions().module;
 

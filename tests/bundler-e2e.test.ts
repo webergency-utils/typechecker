@@ -6,9 +6,11 @@ import { pathToFileURL } from 'url';
 import {
     createBundlerTransformer,
     typecheckerEsbuild,
+    typecheckerRollup,
     typecheckerVite,
     typecheckerWebpack,
-    getWebpackController
+    getWebpackController,
+    unregisterWebpackController
 } from '../src/unplugin.js';
 import webpackLoader from '../src/webpack-loader.js';
 
@@ -343,5 +345,75 @@ describe( 'Bundler Plugins E2E (esbuild, Vite, Webpack)', () =>
         expect( asyncOut?.map.sources ).toEqual(['original-entry.ts']);
         expect( asyncOut?.map.sourcesContent ).toEqual( upstreamMap.sourcesContent );
         expect( asyncOut?.map.mappings.length ).toBeGreaterThan( 0 );
+    });
+
+    it( 'wires dispose() teardown hooks cleanly across Vite, Rollup, esbuild, and Webpack', () =>
+    {
+        const dir = makeTempDir( 'teardown_hooks' );
+        const entryPath = path.join( dir, 'entry.ts' );
+        const rootIndexRel = path.relative( dir, path.resolve( process.cwd(), 'src/index.ts' )).replace( /\\/g, '/' ).replace( /\.ts$/, '.js' );
+        const entryCode = [
+            `import { is } from '${rootIndexRel}';`,
+            'export const check = ( x: unknown ) => is<number>( x );'
+        ].join( '\n' );
+        fs.writeFileSync( entryPath, entryCode );
+
+        // 1. Vite production build: closeBundle() disposes cleanly
+        const viteBuild = typecheckerVite({ cwd : process.cwd() });
+        expect( viteBuild.transform.call({}, entryCode, entryPath )).not.toBeNull();
+        expect(() => viteBuild.closeBundle()).not.toThrow();
+
+        // 2. Vite serve mode: closeBundle() is a no-op; httpServer 'close' disposes
+        const viteServe = typecheckerVite({ cwd : process.cwd() });
+        let closeListener: (() => void ) | undefined;
+        viteServe.configureServer({
+            httpServer : {
+                once( event: string, cb: () => void )
+                {
+                    if( event === 'close' ){ closeListener = cb }
+                }
+            }
+        });
+        expect( viteServe.transform.call({}, entryCode, entryPath )).not.toBeNull();
+        expect( closeListener ).toBeTypeOf( 'function' );
+        viteServe.closeBundle();
+        // Serve controller still transforms cleanly after closeBundle()
+        expect( viteServe.transform.call({}, entryCode, entryPath )).not.toBeNull();
+        expect(() => closeListener!()).not.toThrow();
+
+        // 3. Rollup: closeBundle() disposes cleanly
+        const rollupPlugin = typecheckerRollup({ cwd : process.cwd() });
+        expect( rollupPlugin.transform.call({}, entryCode, entryPath )).not.toBeNull();
+        expect(() => rollupPlugin.closeBundle()).not.toThrow();
+
+        // 4. esbuild: onDispose callback is registered and invokes dispose cleanly
+        const esbuildPlugin = typecheckerEsbuild({ cwd : process.cwd() });
+        let onDisposeCb: (() => void ) | undefined;
+        esbuildPlugin.setup({
+            onStart   : () => {},
+            onDispose : ( cb: () => void ) => { onDisposeCb = cb },
+            onLoad    : () => {}
+        });
+        expect( onDisposeCb ).toBeTypeOf( 'function' );
+        expect(() => onDisposeCb!()).not.toThrow();
+
+        // 5. Webpack: shutdown hook disposes and unregisters controllerKey
+        const wpPlugin = typecheckerWebpack({ cwd : process.cwd() });
+        let shutdownCb: (() => void ) | undefined;
+        const fakeCompiler: any =
+        {
+            options : { module : { rules : [] } },
+            hooks   : {
+                watchRun : { tap : () => {} },
+                shutdown : { tap : ( _name: string, cb: () => void ) => { shutdownCb = cb } }
+            }
+        };
+        wpPlugin.apply( fakeCompiler );
+        const key = fakeCompiler.options.module.rules[0].use[0].options.controllerKey as string;
+        expect( getWebpackController( key )).toBeDefined();
+        expect( shutdownCb ).toBeTypeOf( 'function' );
+        shutdownCb!();
+        expect( getWebpackController( key )).toBeUndefined();
+        expect( unregisterWebpackController( key )).toBe( false );
     });
 });

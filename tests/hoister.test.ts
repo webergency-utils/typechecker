@@ -6,10 +6,12 @@ import
     ScriptKind,
     ScriptTarget,
     factory,
-    getDefaultSession
+    getDefaultSession,
+    stripNodePositions
 }
     from '../src/ts-compat.js';
 import { hoistEmitLocals } from '../src/engine/hoister.js';
+import { createRuntimeImportRewriter } from '../src/transformer.js';
 
 function printSource( file: ts.SourceFile ): string
 {
@@ -300,5 +302,46 @@ describe( 'hoister', () =>
         expect( serQueryFnIdx ).toBeGreaterThan( 0 );
         expect( serQuerySetIdx ).toBeGreaterThan( 0 );
         expect( serQuerySetIdx ).toBeLessThan( serQueryFnIdx );
+    });
+
+    it( 'should rewrite validators and __tcRuntime expressions via exported createRuntimeImportRewriter (ESM & CJS)', () =>
+    {
+        const existing = sourceFrom( 'const __tc_vString = 1; const __tcMod_validators = 2;' ).statements;
+        const esmRewriter = createRuntimeImportRewriter( existing );
+        const valExpr = esmRewriter.rewriteValidator( stripNodePositions( exprFrom( 'validators.string' )));
+        const fmtExpr = esmRewriter.rewriteRuntime( stripNodePositions( exprFrom( '__tcRuntime.isFormatValid(v, "uuid")' )), 'parse' );
+        const parseExpr = esmRewriter.rewriteRuntime( stripNodePositions( exprFrom( '__tcRuntime.coerceNumber(v, "")' )), 'parse' );
+        const esmBuilt = esmRewriter.buildImports( false );
+
+        expect( esmBuilt.locals ).toHaveLength( 0 );
+        const esmSource = factory.updateSourceFile( sourceFrom( '' ), [
+            ...esmBuilt.imports,
+            factory.createExpressionStatement( valExpr ),
+            factory.createExpressionStatement( fmtExpr ),
+            factory.createExpressionStatement( parseExpr )
+        ]);
+        const esmPrinted = printSource( esmSource );
+        expect( esmPrinted ).toContain( 'import { vString as __tc_vString_1 } from "@webergency-utils/typechecker/runtime/validators"' );
+        expect( esmPrinted ).toContain( 'import { isFormatValid as __tc_isFormatValid } from "@webergency-utils/typechecker/runtime/formats"' );
+        expect( esmPrinted ).toContain( 'import { coerceNumber as __tc_coerceNumber } from "@webergency-utils/typechecker/runtime/parse"' );
+        expect( esmPrinted ).toContain( '__tc_vString_1;' );
+        expect( esmPrinted ).toContain( '__tc_isFormatValid(v, "uuid");' );
+        expect( esmPrinted ).toContain( '__tc_coerceNumber(v, "");' );
+
+        const cjsRewriter = createRuntimeImportRewriter( existing, new Set(['__tc_coerceNumber']));
+        const cjsVal = cjsRewriter.rewriteValidator( stripNodePositions( exprFrom( 'validators.string' )));
+        const cjsParse = cjsRewriter.rewriteRuntime( stripNodePositions( exprFrom( '__tcRuntime.coerceNumber(v, "")' )), 'parse' );
+        const cjsBuilt = cjsRewriter.buildImports( true );
+        const cjsSource = factory.updateSourceFile( sourceFrom( '' ), [
+            ...cjsBuilt.imports,
+            ...cjsBuilt.locals,
+            factory.createExpressionStatement( cjsVal ),
+            factory.createExpressionStatement( cjsParse )
+        ]);
+        const cjsPrinted = printSource( cjsSource );
+        expect( cjsPrinted ).toContain( 'import * as __tcMod_validators_1 from "@webergency-utils/typechecker/runtime/validators"' );
+        expect( cjsPrinted ).toContain( 'const { vString: __tc_vString_1 } = __tcMod_validators_1;' );
+        expect( cjsPrinted ).toContain( 'import * as __tcMod_parse from "@webergency-utils/typechecker/runtime/parse"' );
+        expect( cjsPrinted ).toContain( 'const { coerceNumber: __tc_coerceNumber_1 } = __tcMod_parse;' );
     });
 });

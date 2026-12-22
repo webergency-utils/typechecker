@@ -547,6 +547,12 @@ export function getWebpackController( key: string ): BundlerTransformerControlle
     return getWebpackControllerRegistry().get( key );
 }
 
+/** Remove a previously registered Webpack controller from the global registry. */
+export function unregisterWebpackController( key: string ): boolean
+{
+    return getWebpackControllerRegistry().delete( key );
+}
+
 function matchesFilter( filter: RegExp | (( id: string ) => boolean ), id: string ): boolean
 {
     return typeof filter === 'function' ? filter( id ) : filter.test( id );
@@ -1023,10 +1029,26 @@ export function typecheckerVite( options: TypecheckerBundlerOptions = {})
 {
     const controller = createBundlerTransformer( options );
     const transformedFiles = new Set<string>();
+    let isServe = false;
 
     return {
         name    : 'webergency-typechecker',
         enforce : 'pre' as const,
+        configureServer( server: { httpServer? : { once? : ( event: string, cb: () => void ) => void } | null })
+        {
+            isServe = true;
+            server?.httpServer?.once?.( 'close', () =>
+            {
+                controller.dispose?.();
+            });
+        },
+        closeBundle()
+        {
+            if( !isServe )
+            {
+                controller.dispose?.();
+            }
+        },
         transform( this: any, code: string, id: string )
         {
             const res = runPluginTransform( this, controller, code, id );
@@ -1121,6 +1143,10 @@ export function typecheckerRollup( options: TypecheckerBundlerOptions = {})
         watchChange( id: string )
         {
             controller.invalidate( id );
+        },
+        closeBundle()
+        {
+            controller.dispose?.();
         }
     };
 }
@@ -1136,8 +1162,9 @@ export function typecheckerEsbuild( options: TypecheckerBundlerOptions = {})
     return {
         name : 'webergency-typechecker',
         setup( build: {
-            onStart? : ( cb: () => void ) => void
-            onLoad   : ( opts: { filter : RegExp, namespace? : string }, cb: ( args: { path : string }) => any ) => void
+            onStart?   : ( cb: () => void ) => void
+            onDispose? : ( cb: () => void ) => void
+            onLoad     : ( opts: { filter : RegExp, namespace? : string }, cb: ( args: { path : string }) => any ) => void
         })
         {
             if( typeof build.onStart === 'function' )
@@ -1145,6 +1172,14 @@ export function typecheckerEsbuild( options: TypecheckerBundlerOptions = {})
                 build.onStart(() =>
                 {
                     controller.invalidate();
+                });
+            }
+
+            if( typeof build.onDispose === 'function' )
+            {
+                build.onDispose(() =>
+                {
+                    controller.dispose?.();
                 });
             }
 
@@ -1252,6 +1287,12 @@ export function typecheckerWebpack( options: TypecheckerBundlerOptions = {})
                 {
                     controller.invalidate();
                 }
+            });
+
+            compiler.hooks?.shutdown?.tap( 'webergency-typechecker', () =>
+            {
+                controller.dispose?.();
+                unregisterWebpackController( controllerKey );
             });
         },
         transform( code: string, id: string )

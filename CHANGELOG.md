@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-22
+
+### Added
+- **Static Constraint Diagnostics CLI (`typechecker-check`)**: Added `src/cli.ts` (`bin.typechecker-check` → `./dist/cli.js`) to run `TS90001`/`TS90002`/`TS90003` static constraint checks across TypeScript 5.x, 6.x, and 7.1+ projects (`-p`/`--project`, `--severity error|warning`, positional file paths, `-h`/`--help`, `-v`/`--version`).
+- **Reusable runtime-import rewriter**: Exported `createRuntimeImportRewriter`, `type RuntimeImportRewriter`, `type RuntimeDomain`, and `isCommonJsEmit` from `@webergency-utils/typechecker/transformer` (backed by `hoister.ts`'s `NamedImportRegistry`, `VALIDATOR_PROP_TARGETS`, and `SHARED_RUNTIME_TARGETS`) for tree-shakeable named import rewriting with CJS-safe destructuring and collision avoidance.
+- **Bundler teardown helper**: Exported `unregisterWebpackController(key)` from `@webergency-utils/typechecker/unplugin`.
+
+### Performance
+- **TS 7.1+ IPC compile-time caching**: Added per-`Checker` WeakMap caches (active only on TS 7.1+ for real unwrapped non-synthetic, non-JSDoc-wrapped types/symbols) for `getPropertiesOfType`, `typeToString` (default flags), `getIndexInfosOfType`, `isArrayType`, `isTupleType`, `getJsDocTagsOfSymbol`, and `getDocumentationComment`, plus symbol-keyed WeakMap caches for `getSymbolExports` and `getSymbolMembers`.
+
+### Fixed
+- **Bundler `dispose()` teardown hooks**: Wired `typecheckerVite` (`configureServer` `httpServer.once('close')` + non-serve `closeBundle`), `typecheckerRollup` (`closeBundle`), `typecheckerEsbuild` (`build.onDispose`), and `typecheckerWebpack` (`compiler.hooks.shutdown` + `unregisterWebpackController`) so TS 7.1+ snapshots and sessions are released cleanly on shutdown.
+
 ## [0.13.0] - 2026-12-22
 
 ### Added
