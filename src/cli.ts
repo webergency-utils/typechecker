@@ -5,6 +5,7 @@
  *
  * Usage:
  *   typechecker-check -p tsconfig.json
+ *   typechecker-check -w -p tsconfig.json
  *   typechecker-check --severity warning src/index.ts
  */
 import * as fs from 'fs';
@@ -21,12 +22,34 @@ import
     isDeclarationFile,
     isTs7,
     ts as ts56,
-    version as tsVersion
+    version as tsVersion,
+    type CompatProgram,
+    type CompatSession
 }
     from './ts-compat.js';
 import { collectStaticConstraintDiagnostics } from './transformer.js';
 
-const NODE_MODULES_RE = /(?:^|\/)node_modules(?:\/|$)/;
+const NODE_MODULES_RE = /(?:^|[/\\])node_modules(?:[/\\]|$)/;
+const GIT_DIR_RE = /(?:^|[/\\])\.git(?:[/\\]|$)/;
+const TS_SOURCE_EXT_RE = /\.[cm]?tsx?$/;
+const WATCH_DEBOUNCE_MS = 60;
+
+interface CliOptions
+{
+    projectPath?        : string
+    severity            : 'error' | 'warning'
+    watch               : boolean
+    preserveWatchOutput : boolean
+    fileArgs            : string[]
+}
+
+interface LoadedProjectConfig
+{
+    compilerOptions : Record<string, any>
+    rootNames       : string[]
+    configPath?     : string
+    configDir       : string
+}
 
 function readPackageVersion(): string
 {
@@ -53,6 +76,8 @@ function printUsage(): void
         '\n' +
         'Options:\n' +
         '  -p, --project <path>        Path to tsconfig.json or project directory\n' +
+        '  -w, --watch                 Watch input files and rebuild incrementally\n' +
+        '  --preserveWatchOutput       Do not clear console output between watch runs\n' +
         '  --severity <error|warning>  Diagnostic severity (default: error)\n' +
         '  -h, --help                  Show this help message\n' +
         '  -v, --version               Show package and TypeScript versions'
@@ -78,10 +103,16 @@ function resolveConfigFilePath( rawProject: string ): string
     return resolved;
 }
 
-function run(): number
+function formatTimestamp(): string
 {
-    const args = process.argv.slice( 2 );
+    const now = new Date();
+    const pad = ( n: number ) => String( n ).padStart( 2, '0' );
 
+    return `${pad( now.getHours())}:${pad( now.getMinutes())}:${pad( now.getSeconds())}`;
+}
+
+function parseCliArgs( args: string[]): CliOptions | number
+{
     if( args.includes( '-h' ) || args.includes( '--help' ))
     {
         printUsage();
@@ -98,6 +129,8 @@ function run(): number
 
     let projectPath: string | undefined;
     let severity: 'error' | 'warning' = 'error';
+    let watch = false;
+    let preserveWatchOutput = false;
     const fileArgs: string[] = [];
 
     for( let i = 0; i < args.length; i++ )
@@ -149,6 +182,18 @@ function run(): number
             continue;
         }
 
+        if( a === '-w' || a === '--watch' )
+        {
+            watch = true;
+            continue;
+        }
+
+        if( a === '--preserveWatchOutput' )
+        {
+            preserveWatchOutput = true;
+            continue;
+        }
+
         if( a === '--severity' || a.startsWith( '--severity=' ))
         {
             const raw = a === '--severity' ? args[++i] : a.slice( '--severity='.length );
@@ -175,6 +220,418 @@ function run(): number
         fileArgs.push( path.resolve( process.cwd(), a ));
     }
 
+    return { projectPath, severity, watch, preserveWatchOutput, fileArgs };
+}
+
+function loadCheckProjectConfig( session: CompatSession, opts: CliOptions ): LoadedProjectConfig | null
+{
+    let compilerOptions: Record<string, any> =
+    {
+        target           : ScriptTarget.ES2022,
+        module           : ModuleKind.NodeNext,
+        moduleResolution : ModuleResolutionKind.NodeNext,
+        strict           : true,
+        skipLibCheck     : true
+    };
+    let rootNames: string[] = opts.fileArgs;
+    const configPath = opts.projectPath
+        ? resolveConfigFilePath( opts.projectPath )
+        : ( opts.fileArgs.length === 0
+            ? session.findConfigFile( process.cwd(), f => fs.existsSync( f ), 'tsconfig.json' )
+            : undefined );
+
+    if( configPath )
+    {
+        if( !fs.existsSync( configPath ))
+        {
+            console.error( `Config file not found: ${configPath}` );
+
+            return null;
+        }
+
+        const configFile = session.readConfigFile( configPath );
+
+        if( configFile.error )
+        {
+            console.error( session.flattenDiagnosticMessageText( configFile.error.messageText ?? configFile.error, '\n' ));
+
+            return null;
+        }
+
+        const parsed = session.parseJsonConfigFileContent(
+            configFile.config,
+            path.dirname( configPath ),
+            undefined,
+            configPath
+        );
+
+        if( parsed.errors?.length )
+        {
+            console.error(
+                parsed.errors
+                    .map(( e: any ) => session.flattenDiagnosticMessageText( e.messageText ?? e, '\n' ))
+                    .join( '\n' )
+            );
+
+            return null;
+        }
+
+        compilerOptions = { ...parsed.options, noEmit : true };
+        rootNames = opts.fileArgs.length > 0 ? opts.fileArgs : ( parsed.fileNames ?? []);
+
+        return {
+            compilerOptions,
+            rootNames,
+            configPath,
+            configDir : path.dirname( configPath )
+        };
+    }
+
+    if( opts.fileArgs.length === 0 )
+    {
+        console.error( 'No tsconfig.json found and no input files provided.' );
+        printUsage();
+
+        return null;
+    }
+
+    return {
+        compilerOptions,
+        rootNames,
+        configDir : process.cwd()
+    };
+}
+
+function collectProjectDiagnostics(
+    compatProgram : CompatProgram,
+    session       : CompatSession,
+    formatHost    : Record<string, any>,
+    severity      : 'error' | 'warning'
+): number
+{
+    const diagnostics: any[] = [];
+    const targetCategory = severity === 'warning'
+        ? DiagnosticCategory.Warning
+        : DiagnosticCategory.Error;
+
+    for( const sf of compatProgram.getSourceFiles())
+    {
+        if( !sf || isDeclarationFile( sf )){ continue }
+
+        const norm = String( sf.fileName ?? '' ).replace( /\\/g, '/' );
+
+        if( NODE_MODULES_RE.test( norm )){ continue }
+
+        const found = collectStaticConstraintDiagnostics( sf, compatProgram.checker );
+
+        for( const d of found )
+        {
+            diagnostics.push({ ...d, source : undefined, category : targetCategory });
+        }
+    }
+
+    if( diagnostics.length > 0 )
+    {
+        console.error( session.formatDiagnosticsWithColorAndContext( diagnostics, formatHost ));
+    }
+
+    return diagnostics.filter(( d: any ) => d.category === DiagnosticCategory.Error ).length;
+}
+
+function isInsideDir( filePath: string, dirPath: string ): boolean
+{
+    const rel = path.relative( dirPath, filePath );
+
+    return rel === '' || ( !rel.startsWith( '..' ) && !path.isAbsolute( rel ));
+}
+
+function collectWatchRoots( config: LoadedProjectConfig ): string[]
+{
+    const roots = new Set<string>();
+
+    if( config.configPath )
+    {
+        roots.add( path.resolve( config.configDir ));
+    }
+
+    for( const fileName of config.rootNames )
+    {
+        const dir = path.dirname( path.resolve( fileName ));
+        let covered = false;
+
+        for( const existing of roots )
+        {
+            if( isInsideDir( dir, existing ))
+            {
+                covered = true;
+                break;
+            }
+        }
+
+        if( !covered )
+        {
+            roots.add( dir );
+        }
+    }
+
+    if( roots.size === 0 )
+    {
+        roots.add( path.resolve( config.configDir ));
+    }
+
+    return [ ...roots ];
+}
+
+function createWatchers(
+    roots    : readonly string[],
+    onChange : ( fullPath: string ) => void
+): fs.FSWatcher[]
+{
+    const watchers: fs.FSWatcher[] = [];
+    const watchedDirs = new Set<string>();
+
+    const attach = ( dir: string, recursive: boolean ): boolean =>
+    {
+        const resolvedDir = path.resolve( dir );
+
+        if( watchedDirs.has( resolvedDir ) || !fs.existsSync( resolvedDir )){ return true }
+
+        try
+        {
+            const watcher = fs.watch( resolvedDir, { recursive }, ( _event, filename ) =>
+            {
+                if( !filename ){ return }
+
+                const fullPath = path.resolve( resolvedDir, String( filename ));
+                onChange( fullPath );
+            });
+            watcher.on( 'error', () => {});
+            watchers.push( watcher );
+            watchedDirs.add( resolvedDir );
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    };
+
+    const attachFallbackTree = ( dir: string ): void =>
+    {
+        if( NODE_MODULES_RE.test( dir ) || GIT_DIR_RE.test( dir )){ return }
+
+        attach( dir, false );
+
+        try
+        {
+            for( const entry of fs.readdirSync( dir, { withFileTypes : true }))
+            {
+                if( entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== '.git' )
+                {
+                    attachFallbackTree( path.join( dir, entry.name ));
+                }
+            }
+        }
+        catch
+        {
+            // Ignore unreadable directories
+        }
+    };
+
+    for( const root of roots )
+    {
+        if( !attach( root, true ))
+        {
+            attachFallbackTree( root );
+        }
+    }
+
+    return watchers;
+}
+
+function runWatch(
+    session    : CompatSession,
+    formatHost : Record<string, any>,
+    opts       : CliOptions,
+    initial    : LoadedProjectConfig
+): Promise<number>
+{
+    return new Promise(( resolve ) =>
+    {
+        let config = initial;
+        let compatProgram = session.createProgram({
+            rootNames       : config.rootNames,
+            compilerOptions : config.compilerOptions,
+            host            : isTs7 ? undefined : session.createCompilerHost( config.compilerOptions )
+        });
+
+        let knownFiles = new Set<string>( config.rootNames.map( f => path.resolve( f )));
+        let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+        let closed = false;
+        let configChanged = false;
+        const pendingFiles = new Set<string>();
+
+        const printStatus = ( errorCount: number ) =>
+        {
+            const label = errorCount === 1 ? 'error' : 'errors';
+            console.log( `[${formatTimestamp()}] Found ${errorCount} ${label}. Watching for file changes.` );
+        };
+
+        const runCheck = () =>
+        {
+            if( !opts.preserveWatchOutput && process.stdout.isTTY )
+            {
+                process.stdout.write( '\x1Bc' );
+            }
+
+            const errorCount = collectProjectDiagnostics( compatProgram, session, formatHost, opts.severity );
+            printStatus( errorCount );
+        };
+
+        const normalizedConfigPath = config.configPath ? path.resolve( config.configPath ) : undefined;
+
+        const scheduleRebuild = () =>
+        {
+            if( debounceTimer ){ clearTimeout( debounceTimer ) }
+
+            debounceTimer = setTimeout(() =>
+            {
+                debounceTimer = undefined;
+
+                if( closed ){ return }
+
+                const files = [ ...pendingFiles ];
+                pendingFiles.clear();
+                const shouldReloadConfig = configChanged;
+                configChanged = false;
+
+                const changedFiles: string[] = [];
+                const createdFiles: string[] = [];
+                const deletedFiles: string[] = [];
+
+                for( const file of files )
+                {
+                    const exists = fs.existsSync( file );
+                    const wasKnown = knownFiles.has( file );
+
+                    if( exists && !wasKnown )
+                    {
+                        createdFiles.push( file );
+                    }
+                    else if( !exists && wasKnown )
+                    {
+                        deletedFiles.push( file );
+                    }
+                    else
+                    {
+                        changedFiles.push( file );
+                    }
+                }
+
+                let nextRootNames: string[] | undefined;
+                let nextCompilerOptions: Record<string, any> | undefined;
+
+                if( shouldReloadConfig || createdFiles.length > 0 || deletedFiles.length > 0 )
+                {
+                    const reloaded = loadCheckProjectConfig( session, opts );
+
+                    if( !reloaded )
+                    {
+                        console.log( `[${formatTimestamp()}] Waiting for valid configuration...` );
+
+                        return;
+                    }
+
+                    config = reloaded;
+                    nextRootNames = reloaded.rootNames;
+                    nextCompilerOptions = reloaded.compilerOptions;
+                    knownFiles = new Set<string>( reloaded.rootNames.map( f => path.resolve( f )));
+                }
+
+                const prevProgram = compatProgram;
+
+                try
+                {
+                    compatProgram = prevProgram.update({
+                        changedFiles,
+                        createdFiles,
+                        deletedFiles,
+                        invalidateAll   : shouldReloadConfig,
+                        rootNames       : nextRootNames,
+                        compilerOptions : nextCompilerOptions
+                    });
+                    prevProgram.dispose();
+                    runCheck();
+                }
+                catch( err )
+                {
+                    console.error( err instanceof Error ? err.message : String( err ));
+                    printStatus( 1 );
+                }
+            }, WATCH_DEBOUNCE_MS );
+        };
+
+        const watchers = createWatchers( collectWatchRoots( config ), ( fullPath ) =>
+        {
+            const norm = fullPath.replace( /\\/g, '/' );
+
+            if( NODE_MODULES_RE.test( norm ) || GIT_DIR_RE.test( norm )){ return }
+
+            if( normalizedConfigPath && fullPath === normalizedConfigPath )
+            {
+                configChanged = true;
+                scheduleRebuild();
+
+                return;
+            }
+
+            if( !TS_SOURCE_EXT_RE.test( norm )){ return }
+
+            pendingFiles.add( fullPath );
+            scheduleRebuild();
+        });
+
+        const shutdown = () =>
+        {
+            if( closed ){ return }
+
+            closed = true;
+
+            if( debounceTimer ){ clearTimeout( debounceTimer ) }
+
+            for( const watcher of watchers )
+            {
+                try
+                {
+                    watcher.close();
+                }
+                catch
+                {
+                    // Ignore close errors
+                }
+            }
+
+            process.off( 'SIGINT', shutdown );
+            process.off( 'SIGTERM', shutdown );
+            compatProgram.dispose();
+            resolve( 0 );
+        };
+
+        process.once( 'SIGINT', shutdown );
+        process.once( 'SIGTERM', shutdown );
+
+        console.log( `[${formatTimestamp()}] Starting typechecker-check in watch mode...` );
+        runCheck();
+    });
+}
+
+async function main(): Promise<number>
+{
+    const parsed = parseCliArgs( process.argv.slice( 2 ));
+
+    if( typeof parsed === 'number' ){ return parsed }
+
     const session = createCompatSession({ cwd : process.cwd() });
 
     try
@@ -186,109 +643,26 @@ function run(): number
             getNewLine           : () => ( ts56 ? ts56.sys.newLine : os.EOL )
         };
 
-        let compilerOptions: Record<string, any> =
+        const config = loadCheckProjectConfig( session, parsed );
+
+        if( !config ){ return 1 }
+
+        if( parsed.watch )
         {
-            target           : ScriptTarget.ES2022,
-            module           : ModuleKind.NodeNext,
-            moduleResolution : ModuleResolutionKind.NodeNext,
-            strict           : true,
-            skipLibCheck     : true
-        };
-        let rootNames: string[] = fileArgs;
-
-        const configPath = projectPath
-            ? resolveConfigFilePath( projectPath )
-            : ( fileArgs.length === 0
-                ? session.findConfigFile( process.cwd(), f => fs.existsSync( f ), 'tsconfig.json' )
-                : undefined );
-
-        if( configPath )
-        {
-            if( !fs.existsSync( configPath ))
-            {
-                console.error( `Config file not found: ${configPath}` );
-
-                return 1;
-            }
-
-            const configFile = session.readConfigFile( configPath );
-
-            if( configFile.error )
-            {
-                console.error( session.flattenDiagnosticMessageText( configFile.error.messageText ?? configFile.error, '\n' ));
-
-                return 1;
-            }
-
-            const parsed = session.parseJsonConfigFileContent(
-                configFile.config,
-                path.dirname( configPath ),
-                undefined,
-                configPath
-            );
-
-            if( parsed.errors?.length )
-            {
-                console.error(
-                    parsed.errors
-                        .map(( e: any ) => session.flattenDiagnosticMessageText( e.messageText ?? e, '\n' ))
-                        .join( '\n' )
-                );
-
-                return 1;
-            }
-
-            compilerOptions = { ...parsed.options, noEmit : true };
-            rootNames = fileArgs.length > 0 ? fileArgs : ( parsed.fileNames ?? []);
-        }
-        else if( fileArgs.length === 0 )
-        {
-            console.error( 'No tsconfig.json found and no input files provided.' );
-            printUsage();
-
-            return 1;
+            return await runWatch( session, formatHost, parsed, config );
         }
 
         const compatProgram = session.createProgram({
-            rootNames,
-            compilerOptions,
-            host : isTs7 ? undefined : session.createCompilerHost( compilerOptions )
+            rootNames       : config.rootNames,
+            compilerOptions : config.compilerOptions,
+            host            : isTs7 ? undefined : session.createCompilerHost( config.compilerOptions )
         });
 
         try
         {
-            const diagnostics: any[] = [];
-            const targetCategory = severity === 'warning'
-                ? DiagnosticCategory.Warning
-                : DiagnosticCategory.Error;
+            const errorCount = collectProjectDiagnostics( compatProgram, session, formatHost, parsed.severity );
 
-            for( const sf of compatProgram.getSourceFiles())
-            {
-                if( !sf || isDeclarationFile( sf )){ continue }
-
-                const norm = String( sf.fileName ?? '' ).replace( /\\/g, '/' );
-
-                if( NODE_MODULES_RE.test( norm )){ continue }
-
-                const found = collectStaticConstraintDiagnostics( sf, compatProgram.checker );
-
-                for( const d of found )
-                {
-                    diagnostics.push({ ...d, source : undefined, category : targetCategory });
-                }
-            }
-
-            if( diagnostics.length > 0 )
-            {
-                console.error( session.formatDiagnosticsWithColorAndContext( diagnostics, formatHost ));
-            }
-
-            if( diagnostics.some(( d: any ) => d.category === DiagnosticCategory.Error ))
-            {
-                return 1;
-            }
-
-            return 0;
+            return errorCount > 0 ? 1 : 0;
         }
         finally
         {
@@ -301,4 +675,4 @@ function run(): number
     }
 }
 
-process.exit( run());
+void main().then(( code ) => { process.exit( code ) });

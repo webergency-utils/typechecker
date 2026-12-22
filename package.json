@@ -1,6 +1,6 @@
 {
   "name": "@webergency-utils/typechecker",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "type": "module",
   "sideEffects": false,
   "description": "TypeScript compiler plugin for runtime validation",
@@ -262,6 +262,16 @@
         "types": "./dist/webpack-loader.d.cts",
         "default": "./dist/webpack-loader.cjs"
       }
+    },
+    "./lsp": {
+      "import": {
+        "types": "./dist/lsp.d.ts",
+        "default": "./dist/lsp.js"
+      },
+      "require": {
+        "types": "./dist/lsp.d.cts",
+        "default": "./dist/lsp.cjs"
+      }
     }
   },
   "engines": {
@@ -283,7 +293,8 @@
     "coverage": "npm run build && vitest run --coverage",
     "clean": "rm -rf ./dist ./dist-fuzz",
     "reset": "npm run clean && rm -rf node_modules package-lock.json && npm i",
-    "build": "npm run clean && tsup",
+    "build": "npm run clean && tsup && npm run build:dts",
+    "build:dts": "tsc -p tsconfig.json --emitDeclarationOnly && node scripts/emit-dcts.mjs dist",
     "build:fuzz": "esbuild fuzz/runtime.ts --bundle --platform=node --format=cjs --outfile=dist-fuzz/runtime.cjs",
     "version": "npm run build"
   },

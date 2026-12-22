@@ -65,7 +65,7 @@ export class TypecheckerDiagnosticError extends Error
     }
 }
 
-function formatStaticDiagnostic( d: ts.Diagnostic ): string
+export function formatStaticDiagnostic( d: ts.Diagnostic ): string
 {
     const message = getDefaultSession().flattenDiagnosticMessageText( d.messageText, '\n' );
 
@@ -230,7 +230,7 @@ function mapPrintedToOriginalLines( originalCode: string, printedCode: string ):
     return result;
 }
 
-function buildDirectSourceMap(
+export function buildDirectSourceMap(
     originalCode : string,
     printedCode  : string,
     cleanId      : string
@@ -274,7 +274,7 @@ function buildDirectSourceMap(
     };
 }
 
-function composeTranspiledSourceMap(
+export function composeTranspiledSourceMap(
     transpiledMapText : string,
     originalCode      : string,
     printedCode       : string,

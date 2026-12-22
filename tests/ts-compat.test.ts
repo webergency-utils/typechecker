@@ -1003,4 +1003,53 @@ describe( 'ts-compat program, checker, JSDoc, synthetic types & emitTransformed'
             session.dispose();
         }
     });
+
+    it( 'supports incremental CompatProgram.update for changed files, reconfigure, invalidateAll, and overlays', () =>
+    {
+        const tmpDir = fs.mkdtempSync( path.join( os.tmpdir(), 'ts-compat-update-' ));
+        const fileA = path.join( tmpDir, 'a.ts' );
+        const fileB = path.join( tmpDir, 'b.ts' );
+        fs.writeFileSync( fileA, 'export const count: number = 1;', 'utf8' );
+        const compilerOptions = { target : ScriptTarget.ES2022, module : ModuleKind.ESNext, strict : true };
+        const session = createCompatSession({ cwd : tmpDir });
+
+        try
+        {
+            let prog = session.createProgram({ rootNames : [ fileA ], compilerOptions });
+            expect( prog.getSemanticDiagnostics( fileA )).toHaveLength( 0 );
+
+            // Disk edit -> changedFiles update
+            fs.writeFileSync( fileA, 'export const count: number = "bad";', 'utf8' );
+            const progChanged = prog.update({ changedFiles : [ fileA ] });
+            expect( progChanged.getSemanticDiagnostics( fileA ).length ).toBeGreaterThan( 0 );
+            prog.dispose();
+            prog = progChanged;
+
+            // Reconfigure rootNames to add a new file
+            fs.writeFileSync( fileB, 'export const label: string = "ok";', 'utf8' );
+            const progReconf = prog.update({ rootNames : [ fileA, fileB ], createdFiles : [ fileB ] });
+            expect( progReconf.getSourceFile( fileB )).toBeTruthy();
+            expect( progReconf.getSemanticDiagnostics( fileB )).toHaveLength( 0 );
+            prog.dispose();
+            prog = progReconf;
+
+            // Overlay files update
+            const progOverlay = prog.update({ files : new Map([[ fileA, 'export const count: number = 42;' ]]) });
+            expect( progOverlay.getSemanticDiagnostics( fileA )).toHaveLength( 0 );
+            prog.dispose();
+            prog = progOverlay;
+
+            // invalidateAll after restoring disk file
+            fs.writeFileSync( fileA, 'export const count: number = 99;', 'utf8' );
+            const progInvalid = prog.update({ invalidateAll : true });
+            expect( progInvalid.getSemanticDiagnostics( fileA )).toHaveLength( 0 );
+            prog.dispose();
+            progInvalid.dispose();
+        }
+        finally
+        {
+            session.dispose();
+            fs.rmSync( tmpDir, { recursive : true, force : true });
+        }
+    });
 });

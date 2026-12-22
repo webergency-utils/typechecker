@@ -155,6 +155,9 @@ Run static constraint diagnostics (`TS90001`/`TS90002`/`TS90003`) directly from 
 # Check a project using its tsconfig.json (exits 1 on violations)
 npx typechecker-check -p tsconfig.json
 
+# Watch mode with incremental rebuilds (TS 7.1+ Snapshot.update / TS 5/6 oldProgram)
+npx typechecker-check -w -p tsconfig.json
+
 # Report violations as warnings (exits 0)
 npx typechecker-check -p tsconfig.json --severity warning
 
@@ -162,7 +165,24 @@ npx typechecker-check -p tsconfig.json --severity warning
 npx typechecker-check src/models.ts src/api.ts
 ```
 
-Flags: `-p, --project <path>`, `--severity <error|warning>` (default: `error`), `-h, --help`, `-v, --version`.
+Flags: `-p, --project <path>`, `-w, --watch`, `--preserveWatchOutput`, `--severity <error|warning>` (default: `error`), `-h, --help`, `-v, --version`.
+
+### 6. TypeScript 7.1+ VS Code / LSP Middleware (`@webergency-utils/typechecker/lsp`)
+
+For live editor diagnostics (`90001`/`90002`/`90003`) and one-click quick fixes on **TypeScript 7.1+** (where classic `tsserver` plugins are unavailable), use `@webergency-utils/typechecker/lsp` or the bundled companion extension in [`vscode-extension/`](vscode-extension/README.md):
+
+```typescript
+import { registerTypecheckerLsp } from '@webergency-utils/typechecker/lsp';
+
+// Inside a VS Code extension's activate():
+const disposable = registerTypecheckerLsp( tsExtensionApi, {
+    enabled  : true,
+    severity : 'error'
+});
+```
+
+`registerTypecheckerLsp` hooks `textDocument/diagnostic` and `textDocument/codeAction` through `typescript/vscode`'s `ExtensionAPI.registerLspMiddleware` and manages the LSP API connection across language server restarts with zero runtime dependency on `vscode`. Use `createTypecheckerLspHandlers` to unit-test or adapt the same middleware to custom LSP hosts.
+
 ---
 
 ## Architecture & Internals
@@ -195,7 +215,7 @@ graph TD
 
 ### Static Constraint Diagnostics & IDE Quick Fixes
 
-The package includes an IDE / Language Service plugin (`@webergency-utils/typechecker/plugin`) and build-time static analyzer that surface three compile-time diagnostic codes:
+The package includes a TypeScript 5/6 language service plugin (`@webergency-utils/typechecker/plugin`), a TypeScript 7.1+ LSP middleware (`@webergency-utils/typechecker/lsp` and companion [`vscode-extension/`](vscode-extension/README.md)), the `typechecker-check` CLI (including `--watch`), and a build-time static analyzer that surface three compile-time diagnostic codes:
 
 - **`90001` — Constant Literal Violation**: Flags literal assignments, arguments, defaults, and `as` / `satisfies` expressions that violate type constraints—including `format` and `pattern` string literals (supporting `{path}` and `{value}` message placeholders, with `{value}` masked as `[REDACTED]` on `tag.Secret` fields).
 - **`90002` — Contradictory / Invalid Constraint**: Flags impossible or unsafe constraint combinations on type aliases, interfaces, and annotations (e.g. `Minimum<20> & Maximum<5>`, `Positive & Negative`, `MultipleOf<0>`, `MinLength<8> & MaxLength<3>`, `MinDate<'2026-01-01'> & MaxDate<'2025-01-01'>`, invalid ISO dates, or ReDoS-vulnerable `Pattern` regexes).
@@ -244,9 +264,10 @@ type BadRange = number & constraint.Minimum<20> & constraint.Maximum<5>;
 - [`toZodIssues`](src/index.ts) / [`toStandardSchemaIssues`](src/index.ts) / [`groupErrorsByPath`](src/index.ts) / [`formatValidationErrors`](src/index.ts): Transform, group, or format validation errors including nested union `issues` (exported from `@webergency-utils/typechecker`, `/runtime/errors`, and `/runtime/validators`).
 - [`ZodLikeError`](src/index.ts) / [`ParseError`](src/index.ts) / [`SerializationError`](src/index.ts): Runtime error classes with cross-ESM/CJS `instanceof` support (exported from `@webergency-utils/typechecker` as well as `/runtime/errors`, `/runtime/parse`, and `/runtime/serialize`).
 - [`@webergency-utils/typechecker/transformer`](src/transformer.ts): AOT transformer entry (`ts-patch` on TS 5/6, or direct `CompatProgram` / TS 7.1 `Program` invocation).
-- [`@webergency-utils/typechecker/ts-compat`](src/ts-compat.ts): Unified TypeScript 5/6 + 7.1+ compiler compatibility layer.
+- [`@webergency-utils/typechecker/ts-compat`](src/ts-compat.ts): Unified TypeScript 5/6 + 7.1+ compiler compatibility layer (including incremental `CompatProgram.update(...)`).
 - [`@webergency-utils/typechecker/unplugin`](src/unplugin.ts) / [`@webergency-utils/typechecker/vite`](src/vite.ts): Bundler plugin adapters for Vite (narrowed `./vite` subpath), Rollup (`./rollup`), Webpack (`./webpack`), and esbuild (`./esbuild`).
 - [`@webergency-utils/typechecker/plugin`](src/plugin.ts): Optional language-service plugin for IDE static constraint diagnostics (TypeScript 5/6 only).
+- [`@webergency-utils/typechecker/lsp`](src/lsp.ts): TypeScript 7.1+ `typescript/vscode` LSP middleware (`registerTypecheckerLsp`, `createTypecheckerLspHandlers`) and companion [`vscode-extension/`](vscode-extension/README.md).
 
 ---
 
@@ -819,6 +840,22 @@ Options accepted by `typecheckerVite`, `typecheckerRollup`, `typecheckerWebpack`
 | `transpile` | `boolean` | `false` | When `true`, also transpiles TypeScript syntax to JavaScript after AOT macro expansion. |
 | `diagnostics` | `boolean` | `false` | Opt-in: emit compile-time static constraint diagnostics (`90001`/`90002`/`90003`) during bundler builds. |
 | `importSpecifiers` | `string[]` | `undefined` | Additional module specifiers (e.g. custom re-export wrappers) that trigger AOT macro transformation. |
+
+### TypeScript 7.1+ LSP Middleware (`@webergency-utils/typechecker/lsp`)
+
+- **`registerTypecheckerLsp(api: TsVscodeExtensionApi, options?: TypecheckerLspOptions): LspDisposable`** *(also default export)* — Hooks `textDocument/diagnostic` and `textDocument/codeAction` onto a TypeScript 7.1+ `ExtensionAPI` instance, manages the `typescript/sync` LSP API connection across server restarts, and cleans up on `dispose()`.
+- **`createTypecheckerLspHandlers(withDocumentContext: LspDocumentContextProvider, options?: TypecheckerLspOptions): TypecheckerLspHandlers`** — Builds the decoupled `transformDiagnostics` and `transformCodeActions` middleware callbacks for custom LSP hosts or unit tests.
+- **`TypecheckerLspOptions`**:
+
+| Property | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `enabled` | `boolean` | `true` | Enable or disable diagnostic and quick-fix middleware. |
+| `severity` | `'error' \| 'warning'` | `'error'` | Severity mapped to LSP `DiagnosticSeverity` (`1` or `2`). |
+| `source` | `string` | `'webergency-typechecker'` | Diagnostic `source` label shown in the editor. |
+| `exclude` | `RegExp \| ((filePath: string) => boolean)` | `undefined` | Extra file exclusion filter (in addition to `node_modules` and `.d.ts`). |
+| `onError` | `(error: unknown) => void` | `undefined` | Optional hook invoked if a diagnostic or quick-fix pass throws. |
+
+- **Conversion helpers:** `uriToFilePath(uri)`, `positionToOffset(sourceFile, position)`, `diagnosticToLspDiagnostic(diagnostic, sourceFile, options?)`, `codeFixToLspCodeAction(fix, uri, sourceFile, matchingDiagnostics?)`.
 
 #### `type SafeParseResult<T>` / `type SafeSerializeResult`
 

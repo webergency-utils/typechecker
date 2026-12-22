@@ -22,7 +22,8 @@ const RUNTIME_MODULES = new Set([
 const ROOT_MODULES = new Set([
     'transformer',
     'ts-compat',
-    'unplugin'
+    'unplugin',
+    'lsp'
 ]);
 
 export default defineConfig({
@@ -37,6 +38,7 @@ export default defineConfig({
         'src/esbuild.ts',
         'src/webpack.ts',
         'src/webpack-loader.ts',
+        'src/lsp.ts',
         'src/cli.ts',
         'src/runtime/index.ts',
         'src/runtime/validators.ts',
@@ -55,10 +57,10 @@ export default defineConfig({
         'src/runtime/regex.ts'
     ],
     format    : [ 'cjs', 'esm' ],
-    dts       : true,
+    dts       : false,
     minify    : false,
     sourcemap : true,
-    clean     : true,
+    clean     : false,
     shims     : true,
     splitting : false,
     esbuildPlugins : [
@@ -104,7 +106,8 @@ export default defineConfig({
             'dist/rollup.cjs',
             'dist/esbuild.cjs',
             'dist/webpack.cjs',
-            'dist/webpack-loader.cjs'
+            'dist/webpack-loader.cjs',
+            'dist/lsp.cjs'
         ])
         {
             const cjsFile = path.resolve( relPath );

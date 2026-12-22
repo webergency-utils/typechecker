@@ -1,0 +1,40 @@
+{
+  "name": "webergency-typechecker-vscode",
+  "displayName": "Webergency Typechecker (TS 7.1+)",
+  "description": "Live static constraint diagnostics (TS90001-TS90003) and quick fixes for @webergency-utils/typechecker on TypeScript 7.1+",
+  "version": "0.1.0",
+  "publisher": "webergency-utils",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Linters",
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact"
+  ],
+  "main": "./extension.cjs",
+  "contributes": {
+    "configuration": {
+      "title": "Webergency Typechecker",
+      "properties": {
+        "webergencyTypechecker.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable live static constraint diagnostics and quick fixes via TypeScript 7.1+ LSP middleware."
+        },
+        "webergencyTypechecker.severity": {
+          "type": "string",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "default": "error",
+          "description": "Diagnostic severity for static constraint violations (TS90001-TS90003)."
+        }
+      }
+    }
+  }
+}

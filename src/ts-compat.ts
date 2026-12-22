@@ -75,6 +75,18 @@ export interface CreateCompatProgramOptions
     host?           : any
 }
 
+export interface UpdateCompatProgramOptions
+{
+    changedFiles?    : readonly string[]
+    createdFiles?    : readonly string[]
+    deletedFiles?    : readonly string[]
+    invalidateAll?   : boolean
+    rootNames?       : readonly string[]
+    compilerOptions? : AnyRecord
+    files?           : ReadonlyMap<string, string> | readonly ( readonly [ string, string ])[]
+    virtualOnly?     : boolean
+}
+
 export interface CompatSourceFileHandle
 {
     sourceFile : any
@@ -104,6 +116,7 @@ export interface CompatProgram
     emitTransformed        : ( options: EmitTransformedOptions ) => EmitOutputResult
     getJavaScriptEmit      : ( files: readonly string[]) => EmitOutputResult
     getDeclarationEmit     : ( files: readonly string[]) => EmitOutputResult
+    update                 : ( options?: UpdateCompatProgramOptions ) => CompatProgram
     dispose                : () => void
     [Symbol.dispose]()     : void
 }
@@ -2194,11 +2207,19 @@ const emitOutputToMap = ( raw: any ): EmitOutputResult =>
     };
 };
 
-const wrapTs7Program = ( api: any, program: any, compilerOptions: AnyRecord, ownedSnapshot?: any ): CompatProgram =>
+const wrapTs7Program = (
+    api             : any,
+    program         : any,
+    compilerOptions : AnyRecord,
+    ownedSnapshot?  : any,
+    rootNames?      : readonly string[],
+    trackResource?  : <T extends { dispose : () => void }>( resource: T ) => T
+): CompatProgram =>
 {
     const project = program.getProject();
     const checker = project.checker;
     let disposed = false;
+    const currentRootNames: readonly string[] = rootNames ?? program.getRootFileNames();
 
     const getSourceFile = ( fileName: string ) => program.getSourceFile( fileName );
     const getSourceFileNames = () => program.getSourceFileNames();
@@ -2332,6 +2353,78 @@ const wrapTs7Program = ( api: any, program: any, compilerOptions: AnyRecord, own
         return { emitSkipped, diagnostics, outputFiles };
     };
 
+    const update = ( opts?: UpdateCompatProgramOptions ): CompatProgram =>
+    {
+        const nextRootNames = opts?.rootNames ?? currentRootNames;
+        const nextCompilerOptions = opts?.compilerOptions ?? compilerOptions;
+        const entries = normalizeFileEntries( opts?.files );
+        const updateParams: AnyRecord =
+        {
+            ensurePrograms : [ program.id ]
+        };
+
+        const hasFileChanges = Boolean(
+            opts?.invalidateAll
+            || ( opts?.changedFiles && opts.changedFiles.length > 0 )
+            || ( opts?.createdFiles && opts.createdFiles.length > 0 )
+            || ( opts?.deletedFiles && opts.deletedFiles.length > 0 )
+        );
+
+        if( hasFileChanges )
+        {
+            if( opts?.invalidateAll )
+            {
+                updateParams.fileNotifications = { invalidateAll : true };
+            }
+            else
+            {
+                const notifications: AnyRecord = {};
+
+                if( opts?.changedFiles?.length ){ notifications.changed = [ ...opts.changedFiles ] }
+
+                if( opts?.createdFiles?.length ){ notifications.created = [ ...opts.createdFiles ] }
+
+                if( opts?.deletedFiles?.length ){ notifications.deleted = [ ...opts.deletedFiles ] }
+
+                updateParams.fileNotifications = notifications;
+            }
+        }
+
+        if( opts?.rootNames !== undefined || opts?.compilerOptions !== undefined )
+        {
+            updateParams.reconfigurePrograms =
+            [
+                {
+                    id              : program.id,
+                    rootFiles       : [ ...nextRootNames ],
+                    compilerOptions : nextCompilerOptions
+                }
+            ];
+        }
+
+        if( entries.length > 0 )
+        {
+            updateParams.fileSystem = opts?.virtualOnly
+                ? ts7Fs!.createFileSystemWithLib( entries )
+                : ts7Fs!.createFileSystemLayer( entries );
+        }
+
+        const nextSnapshot = ownedSnapshot
+            ? ownedSnapshot.update( updateParams )
+            : api.createSnapshot({
+                ...( updateParams.fileSystem ? { fileSystem : updateParams.fileSystem } : {}),
+                ...( updateParams.fileNotifications ? { fileNotifications : updateParams.fileNotifications } : {}),
+                createPrograms : [ { rootFiles : [ ...nextRootNames ], compilerOptions : nextCompilerOptions } ]
+            });
+
+        const nextProgram = ownedSnapshot
+            ? ( nextSnapshot.getProgram( program.id ) ?? nextSnapshot.operation?.createdPrograms?.[0])
+            : nextSnapshot.operation?.createdPrograms?.[0];
+        const wrapped = wrapTs7Program( api, nextProgram, nextCompilerOptions, nextSnapshot, nextRootNames, trackResource );
+
+        return trackResource ? trackResource( wrapped ) : wrapped;
+    };
+
     const dispose = (): void =>
     {
         if( disposed ){ return }
@@ -2362,12 +2455,18 @@ const wrapTs7Program = ( api: any, program: any, compilerOptions: AnyRecord, own
         emitTransformed,
         getJavaScriptEmit,
         getDeclarationEmit,
+        update,
         dispose,
         [Symbol.dispose]() { dispose() }
     };
 };
 
-const wrapTs56Program = ( program: any, compilerOptions: AnyRecord ): CompatProgram =>
+const wrapTs56Program = (
+    program         : any,
+    compilerOptions : AnyRecord,
+    rootNames?      : readonly string[],
+    createProgram?  : ( opts: CreateCompatProgramOptions ) => CompatProgram
+): CompatProgram =>
 {
     const checker = program.getTypeChecker();
 
@@ -2465,6 +2564,31 @@ const wrapTs56Program = ( program: any, compilerOptions: AnyRecord ): CompatProg
         return { emitSkipped, diagnostics, outputFiles };
     };
 
+    const update = ( opts?: UpdateCompatProgramOptions ): CompatProgram =>
+    {
+        const nextRootNames = opts?.rootNames ?? rootNames ?? program.getRootFileNames();
+        const nextCompilerOptions = opts?.compilerOptions ?? program.getCompilerOptions() ?? compilerOptions;
+
+        if( createProgram )
+        {
+            return createProgram({
+                rootNames       : nextRootNames,
+                compilerOptions : nextCompilerOptions,
+                files           : opts?.files,
+                virtualOnly     : opts?.virtualOnly,
+                oldProgram      : program
+            });
+        }
+
+        const nextProgram = rawTsPkg.createProgram({
+            rootNames  : nextRootNames,
+            options    : nextCompilerOptions,
+            oldProgram : program
+        });
+
+        return wrapTs56Program( nextProgram, nextCompilerOptions, nextRootNames );
+    };
+
     const dispose = (): void => { /* no-op on TS 5/6 */ };
 
     return {
@@ -2481,6 +2605,7 @@ const wrapTs56Program = ( program: any, compilerOptions: AnyRecord ): CompatProg
         emitTransformed,
         getJavaScriptEmit  : ( files: readonly string[]) => emitSelected( files, false ),
         getDeclarationEmit : ( files: readonly string[]) => emitSelected( files, true ),
+        update,
         dispose,
         [Symbol.dispose]() { dispose() }
     };
@@ -2511,25 +2636,22 @@ export const createCompatSession = ( options?: { cwd? : string }): CompatSession
         if( isTs7 )
         {
             const entries = normalizeFileEntries( opts.files );
+            const snapParams: AnyRecord =
+            {
+                createPrograms : [ { rootFiles : opts.rootNames, compilerOptions : opts.compilerOptions } ]
+            };
 
             if( entries.length > 0 )
             {
-                const reqFs = opts.virtualOnly
+                snapParams.fileSystem = opts.virtualOnly
                     ? ts7Fs!.createFileSystemWithLib( entries )
                     : ts7Fs!.createFileSystemLayer( entries );
-
-                const snapshot = api.createSnapshot({
-                    fileSystem     : reqFs,
-                    createPrograms : [ { rootFiles : opts.rootNames, compilerOptions : opts.compilerOptions } ]
-                });
-                const program = snapshot.operation.createdPrograms[0];
-
-                return track( wrapTs7Program( api, program, opts.compilerOptions, snapshot ));
             }
 
-            const program = api.createProgram( opts.rootNames, opts.compilerOptions );
+            const snapshot = api.createSnapshot( snapParams );
+            const program = snapshot.operation.createdPrograms[0];
 
-            return track( wrapTs7Program( api, program, opts.compilerOptions ));
+            return track( wrapTs7Program( api, program, opts.compilerOptions, snapshot, opts.rootNames, track ));
         }
 
         const entries = normalizeFileEntries( opts.files );
@@ -2577,7 +2699,7 @@ export const createCompatSession = ( options?: { cwd? : string }): CompatSession
             oldProgram : opts.oldProgram
         });
 
-        return wrapTs56Program( program, opts.compilerOptions );
+        return wrapTs56Program( program, opts.compilerOptions, opts.rootNames, createProgram );
     };
 
     const createSourceFile = (

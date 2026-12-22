@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { describe, it, expect, afterAll } from 'vitest';
 
 const cliPath = path.resolve( 'dist/cli.js' );
@@ -148,5 +148,70 @@ describe( 'typechecker-check CLI', () =>
         const missingCfg = runCli([ '-p', path.join( os.tmpdir(), 'definitely-missing-tsconfig-xyz.json' ) ]);
         expect( missingCfg.status ).toBe( 1 );
         expect( missingCfg.stderr ).toContain( 'Config file not found' );
+    });
+
+    it( 'rebuilds incrementally in --watch mode when files change', async () =>
+    {
+        const dir = makeTempDir( 'watch' );
+        const { tsconfigPath, filePath } = writeProject( dir, [
+            "import { constraint } from '@webergency-utils/typechecker';",
+            'export const age: number & constraint.Minimum<18> = 5;'
+        ].join( '\n' ));
+
+        const child = spawn( process.execPath, [ cliPath, '-w', '-p', tsconfigPath ], {
+            cwd   : dir,
+            stdio : [ 'ignore', 'pipe', 'pipe' ]
+        });
+
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on( 'data', ( chunk ) => { stdout += chunk.toString() });
+        child.stderr.on( 'data', ( chunk ) => { stderr += chunk.toString() });
+
+        const waitFor = ( predicate: () => boolean, label: string, timeoutMs = 15000 ): Promise<void> =>
+            new Promise(( resolve, reject ) =>
+            {
+                const deadline = Date.now() + timeoutMs;
+                const tick = () =>
+                {
+                    if( predicate()){ return resolve() }
+
+                    if( Date.now() > deadline )
+                    {
+                        return reject( new Error( `Timed out waiting for ${label}.\nstdout:\n${stdout}\nstderr:\n${stderr}` ));
+                    }
+
+                    setTimeout( tick, 50 );
+                };
+                tick();
+            });
+
+        try
+        {
+            await waitFor(() => stdout.includes( 'Found 1 error. Watching for file changes.' ), 'initial violation' );
+            expect( stderr ).toContain( 'TS90001' );
+
+            fs.writeFileSync( filePath, [
+                "import { constraint } from '@webergency-utils/typechecker';",
+                'export const age: number & constraint.Minimum<18> = 21;'
+            ].join( '\n' ), 'utf8' );
+
+            await waitFor(() => stdout.includes( 'Found 0 errors. Watching for file changes.' ), 'incremental clean rebuild' );
+        }
+        finally
+        {
+            const exitPromise = new Promise<{ code : number | null, signal : NodeJS.Signals | null }>(( resolve ) =>
+            {
+                if( child.exitCode !== null || child.signalCode !== null )
+                {
+                    return resolve({ code : child.exitCode, signal : child.signalCode });
+                }
+
+                child.once( 'exit', ( code, signal ) => resolve({ code, signal }));
+            });
+            child.kill( 'SIGTERM' );
+            const exited = await exitPromise;
+            expect( exited.code === 0 || exited.signal === 'SIGTERM' ).toBe( true );
+        }
     });
 });
