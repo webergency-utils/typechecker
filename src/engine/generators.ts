@@ -1,148 +1,122 @@
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import
+{
+    ScriptKind,
+    ScriptTarget,
+    SyntaxKind,
+    factory,
+    isExpressionStatement,
+    isIdentifier,
+    isVariableStatement,
+    parseSourceText,
+    stripNodePositions,
+    visitEachChild,
+    visitNode
+}
+    from '../ts-compat.js';
 import { isSafeRegexSource } from '../runtime/regex.js';
 
 export function createNumericAst( value: number ): ts.Expression
 {
     if( value < 0 || Object.is( value, -0 ))
     {
-        return ts.factory.createPrefixUnaryExpression(
-            ts.SyntaxKind.MinusToken,
-            ts.factory.createNumericLiteral( Math.abs( value ).toString())
+        return factory.createPrefixUnaryExpression(
+            SyntaxKind.MinusToken,
+            factory.createNumericLiteral( Math.abs( value ).toString())
         );
     }
 
-    return ts.factory.createNumericLiteral( value.toString());
+    return factory.createNumericLiteral( value.toString());
 }
 
 const templateAstCache = new Map<string, ts.Expression>();
 
-export function templateToAst( template: string ): ts.Expression 
+export function templateToAst( template: string ): ts.Expression
 {
     const hit = templateAstCache.get( template );
 
     if( hit )
     {
-        return stripPositions( hit );
+        return stripNodePositions( hit );
     }
 
-    const asExpression = ts.createSourceFile(
+    const asExpression = parseSourceText(
         'template.ts',
         `${template};`,
-        ts.ScriptTarget.Latest,
-        true,
-        ts.ScriptKind.TS
+        ScriptTarget.Latest,
+        ScriptKind.TS
     );
-    const expressionStatement = asExpression.statements[0];
 
-    if( ts.isExpressionStatement( expressionStatement ))
+    try
     {
-        const expr = expressionStatement.expression;
-        templateAstCache.set( template, expr );
+        const expressionStatement = asExpression.sourceFile.statements[0];
 
-        return stripPositions( expr );
+        if( expressionStatement && isExpressionStatement( expressionStatement ))
+        {
+            const expr = stripNodePositions( expressionStatement.expression );
+            templateAstCache.set( template, expr );
+
+            return stripNodePositions( expr );
+        }
+    }
+    finally
+    {
+        asExpression.dispose();
     }
 
-    const asVariable = ts.createSourceFile(
+    const asVariable = parseSourceText(
         'template.ts',
         `const x = ${template};`,
-        ts.ScriptTarget.Latest,
-        true,
-        ts.ScriptKind.TS
+        ScriptTarget.Latest,
+        ScriptKind.TS
     );
-    const variableStatement = asVariable.statements[0];
 
-    if( ts.isVariableStatement( variableStatement ))
+    try
     {
-        const expr = variableStatement.declarationList.declarations[0].initializer!;
-        templateAstCache.set( template, expr );
+        const variableStatement = asVariable.sourceFile.statements[0];
 
-        return stripPositions( expr );
+        if( variableStatement && isVariableStatement( variableStatement ))
+        {
+            const expr = stripNodePositions( variableStatement.declarationList.declarations[0].initializer! );
+            templateAstCache.set( template, expr );
+
+            return stripNodePositions( expr );
+        }
+    }
+    finally
+    {
+        asVariable.dispose();
     }
 
     throw new Error( 'Template must be an expression or variable declaration' );
 }
 
 
-function stripPositions<T extends ts.Node>( node: T ): T 
+function stripPositions<T extends ts.Node>( node: T ): T
 {
-    const visitor = ( n: ts.Node ): ts.Node => 
-    {
-        const cloned = ts.visitEachChild( n, visitor, undefined );
-        const res: any = {
-            ...cloned,
-            pos      : -1,
-            end      : -1,
-            flags    : ( cloned.flags | ts.NodeFlags.Synthesized ) & ~ts.NodeFlags.ContextFlags,
-            original : undefined,
-            emitNode : undefined,
-            parent   : undefined
-        };
-        Object.setPrototypeOf( res, Object.getPrototypeOf( cloned ));
-
-        for( const key of Object.keys( res ))
-        {
-            if( key === 'parent' || key === 'original' || key === 'emitNode' ){ continue }
-
-            const val = res[key];
-
-            if( Array.isArray( val ) && typeof ( val as any ).pos === 'number' )
-            {
-                const arr = ts.factory.createNodeArray( val, ( val as any ).hasTrailingComma );
-                ts.setTextRange( arr, { pos : -1, end : -1 });
-                res[key] = arr;
-            }
-            else if( val && typeof val === 'object' && typeof val.kind === 'number' && typeof val.pos === 'number' )
-            {
-                const tok = {
-                    ...val,
-                    pos      : -1,
-                    end      : -1,
-                    flags    : ( val.flags | ts.NodeFlags.Synthesized ) & ~ts.NodeFlags.ContextFlags,
-                    original : undefined,
-                    emitNode : undefined,
-                    parent   : undefined
-                };
-                Object.setPrototypeOf( tok, Object.getPrototypeOf( val ));
-                res[key] = tok;
-            }
-        }
-
-        return res as ts.Node;
-    };
-
-    return ts.visitNode( node, visitor ) as T;
+    return stripNodePositions( node );
 }
 
-export function injectNodes( expr: ts.Expression, replacements: Record<string, ts.Expression> ): ts.Expression 
+export function injectNodes( expr: ts.Expression, replacements: Record<string, ts.Expression> ): ts.Expression
 {
-    const transformer: ts.TransformerFactory<ts.Node> = ( context ) => 
+    const visit = ( node: any ): any =>
     {
-        return ( rootNode ) => 
+        if( isIdentifier( node ) && Object.hasOwn( replacements, node.text ))
         {
-            function visit( node: ts.Node ): ts.Node 
-            {
-                if( ts.isIdentifier( node ) && Object.hasOwn( replacements, node.text )) 
-                {
-                    return stripPositions( replacements[node.text]);
-                }
+            return stripPositions( replacements[node.text]);
+        }
 
-                return ts.visitEachChild( node, visit, context );
-            }
-
-            return ts.visitNode( rootNode, visit );
-        };
+        return visitEachChild( node, visit, undefined );
     };
 
-    const result = ts.transform( expr, [transformer]);
-
-    return stripPositions( result.transformed[0] as ts.Expression );
+    return stripPositions( visitNode( expr, visit ) as ts.Expression );
 }
 
 export function createPrimitiveCheck( type: string ): ts.Expression 
 {
-    return ts.factory.createPropertyAccessExpression(
-        ts.factory.createIdentifier( 'validators' ),
-        ts.factory.createIdentifier( type )
+    return factory.createPropertyAccessExpression(
+        factory.createIdentifier( 'validators' ),
+        factory.createIdentifier( type )
     );
 }
 
@@ -152,8 +126,8 @@ export function wrapOptionTransform( inner: ts.Expression, kind: string, tags: s
 
     return injectNodes( templateToAst( tpl ), {
         '__INNER__' : inner,
-        '__TAGS__'  : ts.factory.createArrayLiteralExpression( tags.map( t => ts.factory.createStringLiteral( t ))),
-        '__KIND__'  : ts.factory.createStringLiteral( kind )
+        '__TAGS__'  : factory.createArrayLiteralExpression( tags.map( t => factory.createStringLiteral( t ))),
+        '__KIND__'  : factory.createStringLiteral( kind )
     });
 }
 
@@ -409,20 +383,20 @@ export function createConstrainedPrimitiveCheck( baseType: string, constraints: 
     }
     `;
     
-    const baseCheck = baseValidator ? ts.factory.createCallExpression(
+    const baseCheck = baseValidator ? factory.createCallExpression(
         baseValidator,
         undefined,
-        [ts.factory.createIdentifier( 'v' ), ts.factory.createIdentifier( 'path' ), ts.factory.createIdentifier( 'ctx' )]
-    ) : ts.factory.createCallExpression(
-        ts.factory.createPropertyAccessExpression( ts.factory.createIdentifier( 'validators' ), ts.factory.createIdentifier( baseType )),
+        [factory.createIdentifier( 'v' ), factory.createIdentifier( 'path' ), factory.createIdentifier( 'ctx' )]
+    ) : factory.createCallExpression(
+        factory.createPropertyAccessExpression( factory.createIdentifier( 'validators' ), factory.createIdentifier( baseType )),
         undefined,
-        [ts.factory.createIdentifier( 'v' ), ts.factory.createIdentifier( 'path' ), ts.factory.createIdentifier( 'ctx' )]
+        [factory.createIdentifier( 'v' ), factory.createIdentifier( 'path' ), factory.createIdentifier( 'ctx' )]
     );
     
     const out = injectNodes( templateToAst( tpl ), {
         '__BASE_CHECK__' : baseCheck,
-        '__TAGS__'       : ts.factory.createArrayLiteralExpression( tags.map( t => ts.factory.createStringLiteral( t ))),
-        '__KIND__'       : ts.factory.createStringLiteral( kind ),
+        '__TAGS__'       : factory.createArrayLiteralExpression( tags.map( t => factory.createStringLiteral( t ))),
+        '__KIND__'       : factory.createStringLiteral( kind ),
         ...nestedReplacements
     });
 
@@ -432,32 +406,32 @@ export function createConstrainedPrimitiveCheck( baseType: string, constraints: 
 export function createLiteralCheck( value: string | number | boolean | ts.PseudoBigInt ): ts.Expression 
 {
     
-    return ts.factory.createArrowFunction(
+    return factory.createArrowFunction(
         undefined,
         undefined,
         [
-            ts.factory.createParameterDeclaration( undefined, undefined, ts.factory.createIdentifier( 'v' )),
-            ts.factory.createParameterDeclaration( undefined, undefined, ts.factory.createIdentifier( 'path' )),
-            ts.factory.createParameterDeclaration( undefined, undefined, ts.factory.createIdentifier( 'ctx' ))
+            factory.createParameterDeclaration( undefined, undefined, factory.createIdentifier( 'v' )),
+            factory.createParameterDeclaration( undefined, undefined, factory.createIdentifier( 'path' )),
+            factory.createParameterDeclaration( undefined, undefined, factory.createIdentifier( 'ctx' ))
         ],
         undefined,
         undefined,
-        ts.factory.createCallExpression(
-            ts.factory.createPropertyAccessExpression( ts.factory.createIdentifier( 'validators' ), ts.factory.createIdentifier( 'literal' )),
+        factory.createCallExpression(
+            factory.createPropertyAccessExpression( factory.createIdentifier( 'validators' ), factory.createIdentifier( 'literal' )),
             undefined,
             [
-                ts.factory.createIdentifier( 'v' ),
-                ts.factory.createIdentifier( 'path' ),
-                ts.factory.createIdentifier( 'ctx' ),
-                typeof value === 'string' ? ts.factory.createStringLiteral( value ) :
+                factory.createIdentifier( 'v' ),
+                factory.createIdentifier( 'path' ),
+                factory.createIdentifier( 'ctx' ),
+                typeof value === 'string' ? factory.createStringLiteral( value ) :
                     typeof value === 'number' ? createNumericAst( value ) :
-                        typeof value === 'boolean' ? ( value ? ts.factory.createTrue() : ts.factory.createFalse()) :
+                        typeof value === 'boolean' ? ( value ? factory.createTrue() : factory.createFalse()) :
                             ( value as ts.PseudoBigInt ).negative
-                                ? ts.factory.createPrefixUnaryExpression(
-                                    ts.SyntaxKind.MinusToken,
-                                    ts.factory.createBigIntLiteral(( value as ts.PseudoBigInt ).base10Value + 'n' )
+                                ? factory.createPrefixUnaryExpression(
+                                    SyntaxKind.MinusToken,
+                                    factory.createBigIntLiteral(( value as ts.PseudoBigInt ).base10Value + 'n' )
                                 )
-                                : ts.factory.createBigIntLiteral(( value as ts.PseudoBigInt ).base10Value + 'n' )
+                                : factory.createBigIntLiteral(( value as ts.PseudoBigInt ).base10Value + 'n' )
             ]
         )
     );
@@ -533,12 +507,12 @@ export function createTaggedUnionCheck(
     expected: string
 ): ts.Expression
 {
-    const entries = byTag.map(([value, check]) => ts.factory.createArrayLiteralExpression([
+    const entries = byTag.map(([value, check]) => factory.createArrayLiteralExpression([
         typeof value === 'boolean'
-            ? ( value ? ts.factory.createTrue() : ts.factory.createFalse())
+            ? ( value ? factory.createTrue() : factory.createFalse())
             : typeof value === 'number'
                 ? createNumericAst( value )
-                : ts.factory.createStringLiteral( value ),
+                : factory.createStringLiteral( value ),
         check
     ]));
 
@@ -547,12 +521,12 @@ export function createTaggedUnionCheck(
     const tpl = '((byTag) => (v, path, ctx) => validators.taggedUnion(v, path, ctx, __KEY__, byTag, __EXPECTED__))(__BY_TAG__)';
 
     return injectNodes( templateToAst( tpl ), {
-        '__KEY__'      : ts.factory.createStringLiteral( key ),
-        '__EXPECTED__' : ts.factory.createStringLiteral( expected ),
-        '__BY_TAG__'   : ts.factory.createNewExpression(
-            ts.factory.createIdentifier( 'Map' ),
+        '__KEY__'      : factory.createStringLiteral( key ),
+        '__EXPECTED__' : factory.createStringLiteral( expected ),
+        '__BY_TAG__'   : factory.createNewExpression(
+            factory.createIdentifier( 'Map' ),
             undefined,
-            [ts.factory.createArrayLiteralExpression( entries, true )]
+            [factory.createArrayLiteralExpression( entries, true )]
         )
     });
 }
@@ -597,8 +571,8 @@ export function createUnionCheck(
     }
 
     return injectNodes( templateToAst( tpl ), {
-        '__CHECKS__'   : ts.factory.createArrayLiteralExpression( checks ),
-        '__EXPECTED__' : ts.factory.createStringLiteral( expected )
+        '__CHECKS__'   : factory.createArrayLiteralExpression( checks ),
+        '__EXPECTED__' : factory.createStringLiteral( expected )
     });
 }
 
@@ -613,39 +587,39 @@ export function createObjectCheck(
     {
         const parts: ts.Expression[] =
         [
-            ts.factory.createStringLiteral( p.name ),
-            p.isOptional ? ts.factory.createTrue() : ts.factory.createFalse(),
+            factory.createStringLiteral( p.name ),
+            p.isOptional ? factory.createTrue() : factory.createFalse(),
             p.validator
         ];
 
         // Only carried when set: an absent optional property is skipped unless a default fills it in.
         if( p.isReadOnly )
         {
-            parts.push( p.hasDefault ? ts.factory.createTrue() : ts.factory.createFalse());
-            parts.push( ts.factory.createTrue());
+            parts.push( p.hasDefault ? factory.createTrue() : factory.createFalse());
+            parts.push( factory.createTrue());
         }
         else if( p.hasDefault )
         {
-            parts.push( ts.factory.createTrue());
+            parts.push( factory.createTrue());
         }
 
-        return ts.factory.createArrayLiteralExpression( parts );
+        return factory.createArrayLiteralExpression( parts );
     });
 
-    const allowedKeys = props.map( p => ts.factory.createStringLiteral( p.name ));
-    const allowedKeySet = ts.factory.createNewExpression(
-        ts.factory.createIdentifier( 'Set' ),
+    const allowedKeys = props.map( p => factory.createStringLiteral( p.name ));
+    const allowedKeySet = factory.createNewExpression(
+        factory.createIdentifier( 'Set' ),
         undefined,
-        [ts.factory.createArrayLiteralExpression( allowedKeys )]
+        [factory.createArrayLiteralExpression( allowedKeys )]
     );
 
     if( patternChecks && patternChecks.length > 0 )
     {
-        const patternDefs = patternChecks.map( pc => ts.factory.createArrayLiteralExpression([
-            ts.factory.createCallExpression(
-                ts.factory.createPropertyAccessExpression( ts.factory.createIdentifier( 'validators' ), ts.factory.createIdentifier( 'safeRegExp' )),
+        const patternDefs = patternChecks.map( pc => factory.createArrayLiteralExpression([
+            factory.createCallExpression(
+                factory.createPropertyAccessExpression( factory.createIdentifier( 'validators' ), factory.createIdentifier( 'safeRegExp' )),
                 undefined,
-                [ ts.factory.createStringLiteral( pc.pattern ) ]
+                [ factory.createStringLiteral( pc.pattern ) ]
             ),
             pc.validator
         ]));
@@ -665,9 +639,9 @@ export function createObjectCheck(
 
             return injectNodes( templateToAst( tpl ), {
                 '__KEYS__'     : allowedKeySet,
-                '__EXPECTED__' : ts.factory.createStringLiteral( expected ),
-                '__PROPS__'    : ts.factory.createArrayLiteralExpression( propDefinitions, true ),
-                '__PATTERNS__' : ts.factory.createArrayLiteralExpression( patternDefs, true ),
+                '__EXPECTED__' : factory.createStringLiteral( expected ),
+                '__PROPS__'    : factory.createArrayLiteralExpression( propDefinitions, true ),
+                '__PATTERNS__' : factory.createArrayLiteralExpression( patternDefs, true ),
                 '__INDEX__'    : indexValidator
             });
         }
@@ -685,9 +659,9 @@ export function createObjectCheck(
 
         return injectNodes( templateToAst( tpl ), {
             '__KEYS__'     : allowedKeySet,
-            '__EXPECTED__' : ts.factory.createStringLiteral( expected ),
-            '__PROPS__'    : ts.factory.createArrayLiteralExpression( propDefinitions, true ),
-            '__PATTERNS__' : ts.factory.createArrayLiteralExpression( patternDefs, true )
+            '__EXPECTED__' : factory.createStringLiteral( expected ),
+            '__PROPS__'    : factory.createArrayLiteralExpression( propDefinitions, true ),
+            '__PATTERNS__' : factory.createArrayLiteralExpression( patternDefs, true )
         });
     }
 
@@ -706,8 +680,8 @@ export function createObjectCheck(
 
         return injectNodes( templateToAst( tpl ), {
             '__KEYS__'     : allowedKeySet,
-            '__EXPECTED__' : ts.factory.createStringLiteral( expected ),
-            '__PROPS__'    : ts.factory.createArrayLiteralExpression( propDefinitions, true ),
+            '__EXPECTED__' : factory.createStringLiteral( expected ),
+            '__PROPS__'    : factory.createArrayLiteralExpression( propDefinitions, true ),
             '__INDEX__'    : indexValidator
         });
     }
@@ -725,8 +699,8 @@ export function createObjectCheck(
     
     return injectNodes( templateToAst( tpl ), {
         '__KEYS__'     : allowedKeySet,
-        '__EXPECTED__' : ts.factory.createStringLiteral( expected ),
-        '__PROPS__'    : ts.factory.createArrayLiteralExpression( propDefinitions, true )
+        '__EXPECTED__' : factory.createStringLiteral( expected ),
+        '__PROPS__'    : factory.createArrayLiteralExpression( propDefinitions, true )
     });
 }
 
@@ -753,16 +727,16 @@ export function createTupleCheck(
             const tpl = `((checks, rest, suffix) => (v, path, ctx) => validators.tuple(v, path, ctx, checks, ${min}, rest, suffix))(__CHECKS__, __REST__, __SUFFIX__)`;
 
             return injectNodes( templateToAst( tpl ), {
-                '__CHECKS__' : ts.factory.createArrayLiteralExpression( checks ),
+                '__CHECKS__' : factory.createArrayLiteralExpression( checks ),
                 '__REST__'   : restValidator,
-                '__SUFFIX__' : ts.factory.createArrayLiteralExpression( suffixChecks )
+                '__SUFFIX__' : factory.createArrayLiteralExpression( suffixChecks )
             });
         }
 
         const tpl = `((checks, rest) => (v, path, ctx) => validators.tuple(v, path, ctx, checks, ${min}, rest))(__CHECKS__, __REST__)`;
 
         return injectNodes( templateToAst( tpl ), {
-            '__CHECKS__' : ts.factory.createArrayLiteralExpression( checks ),
+            '__CHECKS__' : factory.createArrayLiteralExpression( checks ),
             '__REST__'   : restValidator
         });
     }
@@ -772,40 +746,40 @@ export function createTupleCheck(
         const tpl = `((checks) => (v, path, ctx) => validators.tuple(v, path, ctx, checks, ${minItems}))(__CHECKS__)`;
 
         return injectNodes( templateToAst( tpl ), {
-            '__CHECKS__' : ts.factory.createArrayLiteralExpression( checks )
+            '__CHECKS__' : factory.createArrayLiteralExpression( checks )
         });
     }
 
     const tpl = '((checks) => (v, path, ctx) => validators.tuple(v, path, ctx, checks))(__CHECKS__)';
 
     return injectNodes( templateToAst( tpl ), {
-        '__CHECKS__' : ts.factory.createArrayLiteralExpression( checks )
+        '__CHECKS__' : factory.createArrayLiteralExpression( checks )
     });
 }
 
 export function createDateCheck(): ts.Expression 
 {
-    return ts.factory.createPropertyAccessExpression( ts.factory.createIdentifier( 'validators' ), ts.factory.createIdentifier( 'date' ));
+    return factory.createPropertyAccessExpression( factory.createIdentifier( 'validators' ), factory.createIdentifier( 'date' ));
 }
 
 export function createUrlCheck(): ts.Expression
 {
-    return ts.factory.createPropertyAccessExpression( ts.factory.createIdentifier( 'validators' ), ts.factory.createIdentifier( 'urlInstance' ));
+    return factory.createPropertyAccessExpression( factory.createIdentifier( 'validators' ), factory.createIdentifier( 'urlInstance' ));
 }
 
 export function createRegExpCheck(): ts.Expression 
 {
-    return ts.factory.createPropertyAccessExpression( ts.factory.createIdentifier( 'validators' ), ts.factory.createIdentifier( 'regexp' ));
+    return factory.createPropertyAccessExpression( factory.createIdentifier( 'validators' ), factory.createIdentifier( 'regexp' ));
 }
 
 export function createNullCheck(): ts.Expression 
 {
-    return ts.factory.createPropertyAccessExpression( ts.factory.createIdentifier( 'validators' ), ts.factory.createIdentifier( 'null' ));
+    return factory.createPropertyAccessExpression( factory.createIdentifier( 'validators' ), factory.createIdentifier( 'null' ));
 }
 
 export function createUndefinedCheck(): ts.Expression 
 {
-    return ts.factory.createPropertyAccessExpression( ts.factory.createIdentifier( 'validators' ), ts.factory.createIdentifier( 'undefined' ));
+    return factory.createPropertyAccessExpression( factory.createIdentifier( 'validators' ), factory.createIdentifier( 'undefined' ));
 }
 
 export function createIntersectionCheck( checks: ts.Expression[]): ts.Expression 
@@ -823,7 +797,7 @@ export function createIntersectionCheck( checks: ts.Expression[]): ts.Expression
     `;
 
     return injectNodes( templateToAst( tpl ), {
-        '__CHECKS__' : ts.factory.createArrayLiteralExpression( checks )
+        '__CHECKS__' : factory.createArrayLiteralExpression( checks )
     });
 }
 

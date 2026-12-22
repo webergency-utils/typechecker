@@ -1,4 +1,36 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    NodeFlags,
+    SymbolFlags,
+    getAliasedSymbol,
+    getConstructSignatures,
+    getExportsOfModule,
+    getLineAndCharacterOfPosition,
+    getNodeStart,
+    getParent,
+    getSourceFileOfNode,
+    getSymbolAtLocation,
+    getSymbolDeclarations,
+    getSymbolFlags,
+    getSymbolName,
+    getSymbolValueDeclaration,
+    getTypeSymbol,
+    getAliasSymbol,
+    isArrowFunction,
+    isClassDeclaration,
+    isFunctionDeclaration,
+    isFunctionExpression,
+    isIdentifier,
+    isImportDeclaration,
+    isNamedImports,
+    isNamespaceImport,
+    isSourceFile,
+    isStringLiteral,
+    isVariableDeclaration,
+    typeToString
+}
+    from '../ts-compat.js';
 import { collectBindingNames } from './hoister.js';
 
 export interface IFunctionIdentity
@@ -26,11 +58,11 @@ export interface ICustomFunctionScope
 /** Declarations that put a callable under a name the emitted validator can reference. */
 function isNamedValueBinding( declaration: ts.Declaration ): boolean
 {
-    if( ts.isVariableDeclaration( declaration )){ return ts.isIdentifier( declaration.name ) }
+    if( isVariableDeclaration( declaration )){ return isIdentifier( declaration.name ) }
 
-    if( ts.isFunctionDeclaration( declaration )){ return declaration.name !== undefined }
+    if( isFunctionDeclaration( declaration )){ return declaration.name !== undefined }
 
-    if( ts.isClassDeclaration( declaration )){ return declaration.name !== undefined }
+    if( isClassDeclaration( declaration )){ return declaration.name !== undefined }
 
     return false;
 }
@@ -41,32 +73,32 @@ function isNamedValueBinding( declaration: ts.Declaration ): boolean
  */
 export function resolveFunctionIdentity( type: ts.Type, checker: ts.TypeChecker, alternate?: ts.Type ): IFunctionIdentity | undefined
 {
-    const symbol = type.getSymbol() || type.aliasSymbol || alternate?.getSymbol() || alternate?.aliasSymbol;
-    let declaration = symbol && ( symbol.valueDeclaration || symbol.declarations?.[0]);
-    let name = symbol?.getName();
+    const symbol = getTypeSymbol( type ) || getAliasSymbol( type ) || getTypeSymbol( alternate ) || getAliasSymbol( alternate );
+    let declaration = symbol && ( getSymbolValueDeclaration( symbol ) || getSymbolDeclarations( symbol )[0]);
+    let name = symbol ? getSymbolName( symbol ) : undefined;
 
     // Function expressions and arrows are themselves anonymous; the name lives on the variable
     // holding them. Only they are worth walking out of — a type node's parent is unrelated to it.
-    if( declaration && ( ts.isFunctionExpression( declaration ) || ts.isArrowFunction( declaration )))
+    if( declaration && ( isFunctionExpression( declaration ) || isArrowFunction( declaration )))
     {
         let current: ts.Node | undefined = declaration;
 
         while( current )
         {
-            if( ts.isVariableDeclaration( current ) && ts.isIdentifier( current.name ))
+            if( isVariableDeclaration( current ) && isIdentifier( current.name ))
             {
                 name = current.name.text;
                 declaration = current;
                 break;
             }
 
-            current = current.parent;
+            current = getParent( current );
         }
     }
 
     if( name && declaration && isNamedValueBinding( declaration )){ return { name, declaration } }
 
-    const match = checker.typeToString( type ).match( /typeof\s+([a-zA-Z0-9_]+)/ );
+    const match = typeToString( checker, type ).match( /typeof\s+([a-zA-Z0-9_]+)/ );
 
     if( match ){ return { name : match[1] } }
 
@@ -81,9 +113,9 @@ export function declarationSite( declaration?: ts.Declaration ): string
 {
     if( !declaration ){ return '' }
 
-    const sourceFile = declaration.getSourceFile();
+    const sourceFile = getSourceFileOfNode( declaration );
     const basename = sourceFile.fileName.split( '/' ).pop() || '';
-    const { line } = sourceFile.getLineAndCharacterOfPosition( declaration.getStart());
+    const { line } = getLineAndCharacterOfPosition( sourceFile, getNodeStart( declaration ));
 
     return `@${basename}:${line + 1}`;
 }
@@ -91,25 +123,25 @@ export function declarationSite( declaration?: ts.Declaration ): string
 /** Generated validators are hoisted to module scope, so only module-scope bindings are reachable. */
 function isModuleScoped( declaration: ts.Declaration ): boolean
 {
-    if( ts.isFunctionDeclaration( declaration ) || ts.isClassDeclaration( declaration ))
+    if( isFunctionDeclaration( declaration ) || isClassDeclaration( declaration ))
     {
-        return ts.isSourceFile( declaration.parent );
+        return isSourceFile( getParent( declaration ));
     }
 
-    const statement = declaration.parent?.parent;
+    const statement = getParent( getParent( declaration ));
 
-    return statement !== undefined && ts.isSourceFile( statement.parent );
+    return statement !== undefined && isSourceFile( getParent( statement ));
 }
 
 function importsSymbol( reference: ts.Identifier, declaration: ts.Declaration, checker: ts.TypeChecker ): boolean
 {
-    const symbol = checker.getSymbolAtLocation( reference );
+    const symbol = getSymbolAtLocation( checker, reference );
 
     if( !symbol ){ return false }
 
-    const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol( symbol ) : symbol;
+    const target = ( getSymbolFlags( symbol ) & SymbolFlags.Alias ) ? getAliasedSymbol( checker, symbol ) : symbol;
 
-    return target.valueDeclaration === declaration || target.declarations?.includes( declaration ) === true;
+    return getSymbolValueDeclaration( target ) === declaration || getSymbolDeclarations( target ).includes( declaration );
 }
 
 /** Locate the import in `sourceFile` that brings `declaration` into scope, to re-import it under our own name. */
@@ -122,7 +154,7 @@ function findImportOf(
 {
     for( const statement of sourceFile.statements )
     {
-        if( !ts.isImportDeclaration( statement ) || !ts.isStringLiteral( statement.moduleSpecifier )){ continue }
+        if( !isImportDeclaration( statement ) || !isStringLiteral( statement.moduleSpecifier )){ continue }
 
         const clause = statement.importClause;
 
@@ -139,7 +171,7 @@ function findImportOf(
 
         if( !bindings ){ continue }
 
-        if( ts.isNamedImports( bindings ))
+        if( isNamedImports( bindings ))
         {
             for( const element of bindings.elements )
             {
@@ -149,27 +181,27 @@ function findImportOf(
                 }
             }
         }
-        else if( allowNamespace && ts.isNamespaceImport( bindings ))
+        else if( allowNamespace && isNamespaceImport( bindings ))
         {
-            const nsSymbol = checker.getSymbolAtLocation( bindings.name );
-            const targetNs = nsSymbol && ( nsSymbol.flags & ts.SymbolFlags.Alias )
-                ? checker.getAliasedSymbol( nsSymbol )
+            const nsSymbol = getSymbolAtLocation( checker, bindings.name );
+            const targetNs = nsSymbol && ( getSymbolFlags( nsSymbol ) & SymbolFlags.Alias )
+                ? getAliasedSymbol( checker, nsSymbol )
                 : nsSymbol;
 
             if( targetNs )
             {
-                for( const exp of checker.getExportsOfModule( targetNs ))
+                for( const exp of getExportsOfModule( checker, targetNs ))
                 {
-                    const resolvedExp = ( exp.flags & ts.SymbolFlags.Alias )
-                        ? checker.getAliasedSymbol( exp )
+                    const resolvedExp = ( getSymbolFlags( exp ) & SymbolFlags.Alias )
+                        ? getAliasedSymbol( checker, exp )
                         : exp;
 
                     if(
-                        resolvedExp.valueDeclaration === declaration ||
-                        resolvedExp.declarations?.includes( declaration ) === true
+                        getSymbolValueDeclaration( resolvedExp ) === declaration ||
+                        getSymbolDeclarations( resolvedExp ).includes( declaration )
                     )
                     {
-                        return { importedName : exp.getName(), module };
+                        return { importedName : getSymbolName( exp ), module };
                     }
                 }
             }
@@ -196,7 +228,7 @@ export function createCustomFunctionScope( sourceFile: ts.SourceFile, checker: t
     const bind = ( identity: IFunctionIdentity ): string =>
     {
         const declaration = identity.declaration;
-        const kind = declaration && ts.isClassDeclaration( declaration ) ? 'class' : 'function';
+        const kind = declaration && isClassDeclaration( declaration ) ? 'class' : 'function';
 
         // No declaration means the name came from the type's text; emit it and let tsc judge.
         if( !declaration ){ return identity.name }
@@ -210,7 +242,7 @@ export function createCustomFunctionScope( sourceFile: ts.SourceFile, checker: t
             throw new Error( `[Webergency] Custom ${kind} '${identity.name}' must be declared at module scope — generated validators are hoisted to the top of the file and cannot reach a nested binding.` );
         }
 
-        if( declaration.getSourceFile() === sourceFile )
+        if( getSourceFileOfNode( declaration ) === sourceFile )
         {
             boundByDeclaration.set( declaration, identity.name );
 
@@ -241,7 +273,7 @@ export function createCustomFunctionScope( sourceFile: ts.SourceFile, checker: t
 
 export function isClassConstructorType( type: ts.Type ): boolean
 {
-    return typeof type.getConstructSignatures === 'function' && type.getConstructSignatures().length > 0;
+    return getConstructSignatures( type ).length > 0;
 }
 
 /**
@@ -252,16 +284,16 @@ export function resolveClassIdentity( type: ts.Type ): IFunctionIdentity | undef
 {
     if( isClassConstructorType( type )){ return undefined }
 
-    const symbol = ( typeof type.getSymbol === 'function' ? type.getSymbol() : type.symbol ) || type.aliasSymbol;
+    const symbol = getTypeSymbol( type ) || getAliasSymbol( type );
 
     if( !symbol ){ return undefined }
 
     // Prefer the value side: an interface merged with a class still has a ClassDeclaration there.
-    const declaration = symbol.valueDeclaration
-        || symbol.declarations?.find( d => ts.isClassDeclaration( d ))
-        || symbol.declarations?.[0];
+    const declaration = getSymbolValueDeclaration( symbol )
+        || getSymbolDeclarations( symbol ).find( d => isClassDeclaration( d ))
+        || getSymbolDeclarations( symbol )[0];
 
-    if( !declaration || !ts.isClassDeclaration( declaration ) || !declaration.name ){ return undefined }
+    if( !declaration || !isClassDeclaration( declaration ) || !declaration.name ){ return undefined }
 
     // Built-ins handled earlier in the resolver (Date, Promise, typed arrays) also look like classes
     // in lib.d.ts in some targets; callers must check those first.

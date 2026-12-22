@@ -1,8 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
 import init from '../src/plugin.js';
+import { isTs7, ts as rawTs } from '../src/ts-compat.js';
 
-describe( 'plugin', () => 
+const tsLib = rawTs as typeof ts;
+
+describe.skipIf( isTs7 )( 'plugin', () => 
 {
     beforeEach(() => 
     {
@@ -24,23 +27,23 @@ describe( 'plugin', () =>
             assert<Age>( 12 );
         `;
         const fileName = '/virtual/plugin-user.ts';
-        const sourceFile = ts.createSourceFile( fileName, sourceText, ts.ScriptTarget.Latest, true );
+        const sourceFile = tsLib.createSourceFile( fileName, sourceText, tsLib.ScriptTarget.Latest, true );
         const host: ts.CompilerHost = 
         {
-            ...ts.createCompilerHost({}),
+            ...tsLib.createCompilerHost({}),
             getSourceFile : ( name, languageVersion ) =>
-                name === fileName ? sourceFile : ts.createCompilerHost({}).getSourceFile( name, languageVersion ),
-            fileExists : ( name ) => name === fileName || ts.sys.fileExists( name ),
-            readFile   : ( name ) => name === fileName ? sourceText : ts.sys.readFile( name ),
+                name === fileName ? sourceFile : tsLib.createCompilerHost({}).getSourceFile( name, languageVersion ),
+            fileExists : ( name ) => name === fileName || tsLib.sys.fileExists( name ),
+            readFile   : ( name ) => name === fileName ? sourceText : tsLib.sys.readFile( name ),
             writeFile  : () => undefined
         };
-        const program = ts.createProgram([fileName], { noEmit : true, strict : true }, host );
+        const program = tsLib.createProgram([fileName], { noEmit : true, strict : true }, host );
         const baseDiagnostics: ts.Diagnostic[] = [{
             file               : sourceFile,
             start              : 0,
             length             : 1,
             messageText        : 'base',
-            category           : ts.DiagnosticCategory.Error,
+            category           : tsLib.DiagnosticCategory.Error,
             code               : 1,
             reportsUnnecessary : undefined
         }];
@@ -49,7 +52,7 @@ describe( 'plugin', () =>
                 getProgram             : () => program,
                 getSemanticDiagnostics : ( name: string ) => name === fileName ? baseDiagnostics : []
             } as unknown as ts.LanguageService;
-        const plugin = init({ typescript : ts });
+        const plugin = init({ typescript : tsLib });
         const proxy = plugin.create({
             languageService,
             project             : {} as ts.server.Project,
@@ -71,9 +74,9 @@ describe( 'plugin', () =>
     it( 'should skip declaration files node_modules and missing programs', () => 
     {
         // Arrange
-        const plugin = init({ typescript : ts });
+        const plugin = init({ typescript : tsLib });
         const base: ts.Diagnostic[] = [];
-        const dts = ts.createSourceFile( '/pkg/index.d.ts', 'export {};', ts.ScriptTarget.Latest, true );
+        const dts = tsLib.createSourceFile( '/pkg/index.d.ts', 'export {};', tsLib.ScriptTarget.Latest, true );
         const languageService = 
             {
                 getProgram : () => ({
@@ -95,7 +98,7 @@ describe( 'plugin', () =>
 
         // Arrange — real source under a node_modules path
         const nmFile = '/proj/node_modules/pkg/index.ts';
-        const nmSource = ts.createSourceFile( nmFile, 'export const x = 1;', ts.ScriptTarget.Latest, true );
+        const nmSource = tsLib.createSourceFile( nmFile, 'export const x = 1;', tsLib.ScriptTarget.Latest, true );
         const nmProgram = {
             getSourceFile  : ( name: string ) => name === nmFile ? nmSource : undefined,
             getTypeChecker : () => ({})

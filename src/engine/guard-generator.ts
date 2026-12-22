@@ -1,4 +1,33 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ElementFlags,
+    IndexKind,
+    TypeFlags,
+    getAnyType,
+    getBooleanLiteralValue,
+    getCallSignatures,
+    getConstructSignatures,
+    getIndexInfoOfType,
+    getPropertiesOfType,
+    getSourceFileOfNode,
+    getStringMappingTarget,
+    getSymbolName,
+    getTypeArguments,
+    getTypeFlags,
+    getTypeId,
+    getUnionOrIntersectionTypes,
+    isArrayType,
+    isClassOrInterfaceType,
+    isDeclarationFile,
+    isExternalModule,
+    isIntersectionType,
+    isNumberLiteralType,
+    isStringLiteralType,
+    isTupleType,
+    isUnionType
+}
+    from '../ts-compat.js';
 import { resolveClassIdentity, type ICustomFunctionScope } from './customFns.js';
 import { isSafeRegexSource } from '../runtime/regex.js';
 import
@@ -273,7 +302,7 @@ function collectExtraJsDocConstraints(
 
     let existing = new Set<string>();
 
-    if( typeof propType.isIntersection === 'function' && propType.isIntersection())
+    if( isIntersectionType( propType ))
     {
         const peeled = peelTaggedIntersection( propType, state.checker, state.scope );
 
@@ -381,18 +410,17 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
     assertNotTypeParameter( type );
 
     const { checker, scope } = state;
-    const flags = type.getFlags();
+    const flags = getTypeFlags( type );
     const appliedConstraintTypes = new Set<string>();
 
-    const isUnion = !( flags & ts.TypeFlags.Boolean ) &&
-        Boolean((( flags & ts.TypeFlags.Union ) !== 0 || type.isUnion()) && ( type as any ).types );
-    const isIntersection = Boolean((( flags & ts.TypeFlags.Intersection ) !== 0 || type.isIntersection()) && ( type as any ).types );
+    const isUnion = !( flags & TypeFlags.Boolean ) && isUnionType( type );
+    const isIntersection = isIntersectionType( type );
 
     let result: string | undefined;
 
     if( isUnion )
     {
-        const rawMembers = ( type as ts.UnionType ).types;
+        const rawMembers = getUnionOrIntersectionTypes( type );
 
         if( rawMembers.some( m => typeHasDefaultTag( m, checker ))){ return undefined }
 
@@ -480,7 +508,7 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
     }
     else if( isIntersection )
     {
-        const types = ( type as ts.IntersectionType ).types;
+        const types = getUnionOrIntersectionTypes( type );
         const peeled = peelTaggedIntersection( type, checker, scope );
 
         if( peeled?.hasTags )
@@ -534,21 +562,21 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
             result = emitObjectGuard( merged.props, merged.indexType, varExpr, state );
         }
     }
-    else if( type.getSymbol()?.name === 'Date' )
+    else if( typeSymbolName( type ) === 'Date' )
     {
         result = `( ${varExpr} instanceof Date && !Number.isNaN( ${varExpr}.getTime() ) )`;
     }
-    else if( type.getSymbol()?.name === 'URL' )
+    else if( typeSymbolName( type ) === 'URL' )
     {
         result = `( ${varExpr} instanceof URL )`;
     }
-    else if( type.getSymbol()?.name === 'RegExp' )
+    else if( typeSymbolName( type ) === 'RegExp' )
     {
         result = `( ${varExpr} instanceof RegExp )`;
     }
-    else if( type.getSymbol()?.name === 'Set' || type.getSymbol()?.name === 'ReadonlySet' )
+    else if( typeSymbolName( type ) === 'Set' || typeSymbolName( type ) === 'ReadonlySet' )
     {
-        const elemType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const elemType = getTypeArguments( checker, type )[0] || getAnyType( checker );
         const itemVar = nextVar( state, 'si' );
         const elemExpr = emitGuard( elemType, itemVar, state );
 
@@ -567,10 +595,11 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
             result = `${fnVar}( ${varExpr} )`;
         }
     }
-    else if( type.getSymbol()?.name === 'Map' || type.getSymbol()?.name === 'ReadonlyMap' )
+    else if( typeSymbolName( type ) === 'Map' || typeSymbolName( type ) === 'ReadonlyMap' )
     {
-        const keyType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
-        const valType = ( type as ts.TypeReference ).typeArguments?.[1] || checker.getAnyType();
+        const mapTypeArgs = getTypeArguments( checker, type );
+        const keyType = mapTypeArgs[0] || getAnyType( checker );
+        const valType = mapTypeArgs[1] || getAnyType( checker );
         const kVar = nextVar( state, 'mk' );
         const vVar = nextVar( state, 'mv' );
         const keyExpr = emitGuard( keyType, kVar, state );
@@ -598,31 +627,31 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
         }
     }
     else if(
-        type.getSymbol()?.name === 'Promise' ||
-        type.getSymbol()?.name === 'File' ||
-        type.getSymbol()?.name === 'Blob' ||
-        Boolean( type.getSymbol()?.name && BUFFER_LIKE.has( type.getSymbol()!.name )) ||
+        typeSymbolName( type ) === 'Promise' ||
+        typeSymbolName( type ) === 'File' ||
+        typeSymbolName( type ) === 'Blob' ||
+        Boolean( typeSymbolName( type ) && BUFFER_LIKE.has( typeSymbolName( type )! )) ||
         resolveAmbientBuiltinName( type ) !== undefined
     )
     {
-        const ctorName = JSON.stringify( resolveAmbientBuiltinName( type ) ?? type.getSymbol()!.name );
+        const ctorName = JSON.stringify( resolveAmbientBuiltinName( type ) ?? typeSymbolName( type ));
         result = `( typeof globalThis[${ctorName}] === 'function' && ${varExpr} instanceof globalThis[${ctorName}] )`;
     }
-    else if( flags & ts.TypeFlags.Null )
+    else if( flags & TypeFlags.Null )
     {
         result = `( ${varExpr} === null )`;
     }
-    else if( flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void ))
+    else if( flags & ( TypeFlags.Undefined | TypeFlags.Void ))
     {
         result = `( ${varExpr} === undefined )`;
     }
-    else if( flags & ts.TypeFlags.StringMapping )
+    else if( flags & TypeFlags.StringMapping )
     {
         const smType = type as ts.StringMappingType;
         const kind = typeSymbolName( smType );
-        const inner = smType.type;
-        const innerFlags = inner && typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
-        const innerMapping = ( innerFlags & ts.TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
+        const inner = getStringMappingTarget( smType );
+        const innerFlags = getTypeFlags( inner );
+        const innerMapping = ( innerFlags & TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
         let baseCond: string;
 
         if( kind === 'Capitalize' && innerMapping === 'Lowercase' )
@@ -654,9 +683,9 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
             baseCond = `typeof ${varExpr} === 'string'`;
         }
 
-        if( inner && !innerMapping && ( innerFlags & ts.TypeFlags.String ) === 0 )
+        if( inner && !innerMapping && ( innerFlags & TypeFlags.String ) === 0 )
         {
-            const regexStr = buildStringMappingRegex( smType, true );
+            const regexStr = buildStringMappingRegex( smType, true, checker );
 
             if( !isSafeRegexSource( regexStr )){ return undefined }
 
@@ -672,33 +701,33 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
             result = `( ${baseCond} )`;
         }
     }
-    else if( flags & ts.TypeFlags.String )
+    else if( flags & TypeFlags.String )
     {
         result = `( typeof ${varExpr} === 'string' )`;
     }
-    else if( flags & ts.TypeFlags.Number )
+    else if( flags & TypeFlags.Number )
     {
         result = `( typeof ${varExpr} === 'number' && Number.isFinite( ${varExpr} ) )`;
     }
-    else if( flags & ts.TypeFlags.BigInt )
+    else if( flags & TypeFlags.BigInt )
     {
         result = `( typeof ${varExpr} === 'bigint' )`;
     }
-    else if( flags & ts.TypeFlags.Boolean )
+    else if( flags & TypeFlags.Boolean )
     {
         result = `( typeof ${varExpr} === 'boolean' )`;
     }
-    else if( flags & ts.TypeFlags.Never )
+    else if( flags & TypeFlags.Never )
     {
         result = 'false';
     }
-    else if( flags & ( ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol ) || ( type as any ).intrinsicName === 'symbol' )
+    else if( flags & ( TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol ) || ( type as any ).intrinsicName === 'symbol' )
     {
         result = `( typeof ${varExpr} === 'symbol' )`;
     }
-    else if( flags & ts.TypeFlags.TemplateLiteral )
+    else if( flags & TypeFlags.TemplateLiteral )
     {
-        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true );
+        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true, checker );
 
         if( !isSafeRegexSource( regexStr )){ return undefined }
 
@@ -709,23 +738,23 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
         state.hoisted.push( `const ${reVar} = ${reExpr};` );
         result = `( typeof ${varExpr} === 'string' && Boolean( ${reVar} ) && __tcRuntime.testRegex( ${reVar}, ${varExpr} ) )`;
     }
-    else if( type.isStringLiteral())
+    else if( isStringLiteralType( type ))
     {
-        result = `( ${varExpr} === ${JSON.stringify( type.value )} )`;
+        result = `( ${varExpr} === ${JSON.stringify(( type as any ).value )} )`;
     }
-    else if( type.isNumberLiteral())
+    else if( isNumberLiteralType( type ))
     {
-        result = `( ${varExpr} === ${type.value} )`;
+        result = `( ${varExpr} === ${( type as any ).value} )`;
     }
-    else if( flags & ts.TypeFlags.BooleanLiteral )
+    else if( flags & TypeFlags.BooleanLiteral )
     {
-        result = `( ${varExpr} === ${( type as any ).intrinsicName === 'true'} )`;
+        result = `( ${varExpr} === ${getBooleanLiteralValue( type, checker ) === true} )`;
     }
-    else if( flags & ts.TypeFlags.BigIntLiteral )
+    else if( flags & TypeFlags.BigIntLiteral )
     {
         result = `( ${varExpr} === ${bigIntLiteralText( type )}n )`;
     }
-    else if( checker.isTupleType( type ))
+    else if( isTupleType( checker, type ))
     {
         const { typeArgs, elementFlags, hasRest, fixedCount, minItems, restType, suffixTypes } = inspectTupleType( type, checker );
         const suffixLen = suffixTypes.length;
@@ -740,7 +769,7 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
 
         for( let i = 0; i < fixedCount; i++ )
         {
-            const isOpt = ( elementFlags[i] & ts.ElementFlags.Optional ) !== 0;
+            const isOpt = ( elementFlags[i] & ElementFlags.Optional ) !== 0;
             const elemT = isOpt ? stripUndefinedFromUnion( typeArgs[i]) : typeArgs[i];
             const elemExpr = emitGuard( elemT, `a[${i}]`, state );
 
@@ -785,9 +814,9 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
         state.hoisted.push( `const ${fnVar} = ( a ) => { ${stmts.join( ' ' )} };` );
         result = `${fnVar}( ${varExpr} )`;
     }
-    else if( checker.isArrayType( type ))
+    else if( isArrayType( checker, type ))
     {
-        const elemType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const elemType = getTypeArguments( checker, type )[0] || getAnyType( checker );
         const itemVar = nextVar( state, 'ai' );
         const elemExpr = emitGuard( elemType, itemVar, state );
 
@@ -798,8 +827,8 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
             : `( Array.isArray( ${varExpr} ) && ${varExpr}.every( ( ${itemVar} ) => ${elemExpr} ) )`;
     }
     else if(
-        type.getCallSignatures().length > 0 ||
-        type.getConstructSignatures().length > 0 ||
+        getCallSignatures( type ).length > 0 ||
+        getConstructSignatures( type ).length > 0 ||
         typeSymbolName( type ) === 'Function'
     )
     {
@@ -809,11 +838,11 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
     {
         const members = enumMemberTypes( type, checker );
 
-        if( members.length === 0 && type.isUnion())
+        if( members.length === 0 && isUnionType( type ))
         {
             const exprs: string[] = [];
 
-            for( const arm of ( type as ts.UnionType ).types )
+            for( const arm of getUnionOrIntersectionTypes( type ))
             {
                 const e = emitGuard( arm, varExpr, state );
 
@@ -851,9 +880,10 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
         if( classIdentity )
         {
             const declaration = classIdentity.declaration;
-            const fromAmbientGlobal = declaration !== undefined &&
-                declaration.getSourceFile().isDeclarationFile &&
-                !ts.isExternalModule( declaration.getSourceFile());
+            const declSf = declaration ? getSourceFileOfNode( declaration ) : undefined;
+            const fromAmbientGlobal = declSf !== undefined &&
+                isDeclarationFile( declSf ) &&
+                !isExternalModule( declSf );
 
             if( fromAmbientGlobal || !declaration )
             {
@@ -869,22 +899,22 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
         else
         {
             const ir = resolveTypeIr( type, checker );
-            const stringIndexInfo = checker.getIndexInfoOfType( type, ts.IndexKind.String );
+            const stringIndexInfo = getIndexInfoOfType( checker, type, IndexKind.String );
             const patternInfos = ir.getTemplateIndexInfos();
 
             if( patternInfos.length > 0 ){ return undefined }
 
-            const rawProps = checker.getPropertiesOfType( type );
-            const hasInterfaceTags = rawProps.some( p => isTagKey( p.getName()));
+            const rawProps = getPropertiesOfType( checker, type ) as ts.Symbol[];
+            const hasInterfaceTags = rawProps.some( p => isTagKey( getSymbolName( p )));
             const props = ir.getProps();
 
-            if( flags & ts.TypeFlags.NonPrimitive )
+            if( flags & TypeFlags.NonPrimitive )
             {
                 result = `__tcRuntime.isPlainObject( ${varExpr} )`;
             }
-            else if( flags & ts.TypeFlags.Object || type.isClassOrInterface() || stringIndexInfo )
+            else if( flags & TypeFlags.Object || isClassOrInterfaceType( type ) || stringIndexInfo )
             {
-                result = emitObjectGuard( props, stringIndexInfo?.type, varExpr, state );
+                result = emitObjectGuard( props, stringIndexInfo?.valueType, varExpr, state );
 
                 if( result === undefined ){ return undefined }
             }
@@ -933,7 +963,7 @@ function emitGuardInner( type: ts.Type, varExpr: string, state: GuardState ): st
 
 function emitGuard( type: ts.Type, varExpr: string, state: GuardState ): string | undefined
 {
-    const typeId = ( type as any ).id;
+    const typeId = getTypeId( type );
 
     if( typeof typeId !== 'number' )
     {

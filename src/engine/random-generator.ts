@@ -1,4 +1,29 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ElementFlags,
+    TypeFlags,
+    getBooleanLiteralValue,
+    getCallSignatures,
+    getReturnTypeOfSignature,
+    getSourceFileOfNode,
+    getStringMappingTarget,
+    getSymbolName,
+    getTemplateLiteralParts,
+    getTypeArguments,
+    getTypeFlags,
+    getTypeId,
+    getUnionOrIntersectionTypes,
+    isArrayType,
+    isDeclarationFile,
+    isExternalModule,
+    isIntersectionType,
+    isNumberLiteralType,
+    isStringLiteralType,
+    isTupleType,
+    isUnionType
+}
+    from '../ts-compat.js';
 import { resolveClassIdentity, type ICustomFunctionScope } from './customFns.js';
 import
 {
@@ -44,7 +69,7 @@ function collectEffectiveConstraints(
     let walkType = type;
     let constraints: ParsedConstraint[] = [];
 
-    if( typeof type.isIntersection === 'function' && type.isIntersection())
+    if( isIntersectionType( type ))
     {
         const peeled = peelTaggedIntersection( type, checker, scope );
 
@@ -55,13 +80,13 @@ function collectEffectiveConstraints(
         }
     }
 
-    const isUnionWalk = typeof walkType.isUnion === 'function' && walkType.isUnion();
+    const isUnionWalk = isUnionType( walkType );
 
     if( constraints.length === 0 && !isUnionWalk )
     {
         const rawProps = getTypeProps( walkType, checker );
 
-        if( rawProps.some( p => isTagKey( p.getName())))
+        if( rawProps.some( p => isTagKey( getSymbolName( p ))))
         {
             constraints = collectConstraintsFromProps( rawProps, checker, scope );
         }
@@ -96,7 +121,7 @@ function typeReferencesAny(
 {
     if( !type || typeof type !== 'object' || targets.size === 0 ){ return false }
 
-    const id = ( type as any ).id;
+    const id = getTypeId( type );
 
     if( typeof id === 'number' && targets.has( id )){ return true }
 
@@ -104,25 +129,24 @@ function typeReferencesAny(
 
     seen.add( type );
 
-    if( typeof type.isUnion === 'function' && type.isUnion())
+    if( isUnionType( type ))
     {
-        return type.types.some( t => typeReferencesAny( t, targets, checker, seen ));
+        return getUnionOrIntersectionTypes( type ).some( t => typeReferencesAny( t, targets, checker, seen ));
     }
 
-    if( typeof type.isIntersection === 'function' && type.isIntersection())
+    if( isIntersectionType( type ))
     {
-        return type.types.some( t => typeReferencesAny( t, targets, checker, seen ));
+        return getUnionOrIntersectionTypes( type ).some( t => typeReferencesAny( t, targets, checker, seen ));
     }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( type ))
+    if( isArrayType( checker, type ))
     {
-        const elem = ( checker as any ).getTypeArguments?.( type as ts.TypeReference )?.[0]
-            || ( type as ts.TypeReference ).typeArguments?.[0];
+        const elem = getTypeArguments( checker, type )[0];
 
         return elem ? typeReferencesAny( elem, targets, checker, seen ) : false;
     }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( type ))
+    if( isTupleType( checker, type ))
     {
         const { typeArgs } = inspectTupleType( type, checker );
 
@@ -318,7 +342,7 @@ function buildRandomExpr(
 {
     assertNotTypeParameter( type );
 
-    const typeId = ( type as any ).id;
+    const typeId = getTypeId( type );
 
     if( typeof typeId === 'number' )
     {
@@ -341,61 +365,61 @@ function buildRandomExpr(
     try
     {
         const { walkType, constraints } = collectEffectiveConstraints( type, checker, scope, extraJsDoc );
-        const flags = typeof walkType.getFlags === 'function' ? walkType.getFlags() : ts.TypeFlags.Any;
+        const flags = getTypeFlags( walkType );
 
-        if( flags & ts.TypeFlags.Never )
+        if( flags & TypeFlags.Never )
         {
             throw new Error( '[Webergency] Cannot generate random value for type `never`.' );
         }
 
-        if( flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void ))
+        if( flags & ( TypeFlags.Undefined | TypeFlags.Void ))
         {
             return 'undefined';
         }
 
-        if( flags & ts.TypeFlags.Null )
+        if( flags & TypeFlags.Null )
         {
             return 'null';
         }
 
-        if( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown ))
+        if( flags & ( TypeFlags.Any | TypeFlags.Unknown ))
         {
             return `__tcRuntime.randString( ${rngExpr} )`;
         }
 
-        if( flags & ts.TypeFlags.NonPrimitive )
+        if( flags & TypeFlags.NonPrimitive )
         {
             return `{ id: __tcRuntime.randString( ${rngExpr} ) }`;
         }
 
-        if( flags & ( ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol ))
+        if( flags & ( TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol ))
         {
             return 'Symbol( "mock" )';
         }
 
-        if( typeof walkType.isStringLiteral === 'function' && walkType.isStringLiteral())
+        if( isStringLiteralType( walkType ))
         {
-            return JSON.stringify( walkType.value );
+            return JSON.stringify(( walkType as any ).value );
         }
 
-        if( typeof walkType.isNumberLiteral === 'function' && walkType.isNumberLiteral())
+        if( isNumberLiteralType( walkType ))
         {
-            return String( walkType.value );
+            return String(( walkType as any ).value );
         }
 
-        if( flags & ts.TypeFlags.BooleanLiteral )
+        if( flags & TypeFlags.BooleanLiteral )
         {
-            return ( walkType as any ).intrinsicName === 'true' ? 'true' : 'false';
+            return getBooleanLiteralValue( walkType, checker ) === true ? 'true' : 'false';
         }
 
-        if( flags & ts.TypeFlags.BigIntLiteral )
+        if( flags & TypeFlags.BigIntLiteral )
         {
             return `${bigIntLiteralText( walkType )}n`;
         }
 
-        if( flags & ts.TypeFlags.TemplateLiteral )
+        if( flags & TypeFlags.TemplateLiteral )
         {
-            const tplType = walkType as ts.TemplateLiteralType;
+            const tplType = getTemplateLiteralParts( walkType );
             const chunks: string[] = [];
 
             for( let i = 0; i < tplType.texts.length; i++ )
@@ -408,14 +432,14 @@ function buildRandomExpr(
                 if( i < tplType.types.length )
                 {
                     const slotT = tplType.types[i];
-                    const slotFlags = slotT.getFlags();
+                    const slotFlags = getTypeFlags( slotT );
                     let slotExpr: string;
 
-                    if( slotFlags & ts.TypeFlags.Number )
+                    if( slotFlags & TypeFlags.Number )
                     {
                         slotExpr = `String( __tcRuntime.randInt( ${rngExpr}, 0, 999 ) )`;
                     }
-                    else if( slotFlags & ts.TypeFlags.BigInt )
+                    else if( slotFlags & TypeFlags.BigInt )
                     {
                         slotExpr = `String( __tcRuntime.randInt( ${rngExpr}, 0, 999 ) )`;
                     }
@@ -431,12 +455,12 @@ function buildRandomExpr(
             return chunks.length > 0 ? `( ${chunks.join( ' + ' )} )` : '""';
         }
 
-        if( flags & ts.TypeFlags.StringMapping )
+        if( flags & TypeFlags.StringMapping )
         {
             const mapping = typeSymbolName( walkType );
-            const inner = ( walkType as ts.StringMappingType ).type;
+            const inner = getStringMappingTarget( walkType );
 
-            if( inner && !( inner.getFlags() & ts.TypeFlags.String ))
+            if( inner && !( getTypeFlags( inner ) & TypeFlags.String ))
             {
                 const innerExpr = buildRandomExpr( inner, checker, rngExpr, depthExpr, scope, visited, hoisted, recDefs );
 
@@ -458,12 +482,12 @@ function buildRandomExpr(
             return buildStringExpr( rngExpr, constraints, mapping );
         }
 
-        if( flags & ts.TypeFlags.String )
+        if( flags & TypeFlags.String )
         {
             return buildStringExpr( rngExpr, constraints );
         }
 
-        if( flags & ts.TypeFlags.Number )
+        if( flags & TypeFlags.Number )
         {
             const optsExpr = buildNumberOptsExpr( constraints );
 
@@ -472,12 +496,12 @@ function buildRandomExpr(
                 : `__tcRuntime.randNumber( ${rngExpr} )`;
         }
 
-        if( flags & ts.TypeFlags.Boolean )
+        if( flags & TypeFlags.Boolean )
         {
             return `__tcRuntime.randBool( ${rngExpr} )`;
         }
 
-        if( flags & ts.TypeFlags.BigInt )
+        if( flags & TypeFlags.BigInt )
         {
             const optsExpr = buildBigIntOptsExpr( constraints );
 
@@ -534,8 +558,7 @@ function buildRandomExpr(
 
         if( symName === 'Promise' )
         {
-            const valType = ( checker as any ).getTypeArguments?.( walkType as ts.TypeReference )?.[0]
-                || ( walkType as ts.TypeReference ).typeArguments?.[0];
+            const valType = getTypeArguments( checker, walkType )[0];
             const inner = valType
                 ? buildRandomExpr( valType, checker, rngExpr, depthExpr, scope, visited, hoisted, recDefs )
                 : 'undefined';
@@ -550,18 +573,18 @@ function buildRandomExpr(
             return `__tcRuntime.randBinary( ${rngExpr}, ${JSON.stringify( symName )} )`;
         }
 
-        if( typeof walkType.getCallSignatures === 'function' && walkType.getCallSignatures().length > 0 )
+        if( getCallSignatures( walkType ).length > 0 )
         {
-            const sig = walkType.getCallSignatures()[0];
-            const retType = sig ? checker.getReturnTypeOfSignature( sig ) : undefined;
-            const retExpr = retType && !( retType.getFlags() & ts.TypeFlags.Never )
+            const sig = getCallSignatures( walkType )[0];
+            const retType = sig ? getReturnTypeOfSignature( checker, sig ) : undefined;
+            const retExpr = retType && !( getTypeFlags( retType ) & TypeFlags.Never )
                 ? buildRandomExpr( retType, checker, rngExpr, depthExpr, scope, visited, hoisted, recDefs )
                 : 'undefined';
 
             return `( () => ${retExpr} )`;
         }
 
-        if( typeof checker.isTupleType === 'function' && checker.isTupleType( walkType ))
+        if( isTupleType( checker, walkType ))
         {
             const { typeArgs, elementFlags, hasRest, hasOptional, fixedCount, restType, suffixTypes } = inspectTupleType( walkType, checker );
 
@@ -579,7 +602,7 @@ function buildRandomExpr(
 
             for( let i = 0; i < fixedCount; i++ )
             {
-                const isOpt = ( elementFlags[i] & ts.ElementFlags.Optional ) !== 0;
+                const isOpt = ( elementFlags[i] & ElementFlags.Optional ) !== 0;
                 const elemT = isOpt ? stripUndefinedFromUnion( typeArgs[i]) : typeArgs[i];
                 const elemGen = buildRandomExpr( elemT, checker, rngExpr, depthExpr, scope, visited, hoisted, recDefs );
 
@@ -614,11 +637,10 @@ function buildRandomExpr(
             return `( function(){ const out = []; ${stmts.join( ' ' )} return out; })()`;
         }
 
-        if( typeof checker.isArrayType === 'function' && checker.isArrayType( walkType ))
+        if( isArrayType( checker, walkType ))
         {
-            const elemType = ( checker as any ).getTypeArguments?.( walkType as ts.TypeReference )?.[0]
-                || ( walkType as ts.TypeReference ).typeArguments?.[0]
-                || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const elemType = getTypeArguments( checker, walkType )[0]
+                || ({ getFlags : () => TypeFlags.Any } as any );
             const elemGen = buildRandomExpr( elemType, checker, '__r', `${depthExpr} + 1`, scope, visited, hoisted, recDefs );
             const minItems = constraints.find( c => c.type === 'minItems' )?.value as number | undefined;
             const maxItems = constraints.find( c => c.type === 'maxItems' )?.value as number | undefined;
@@ -663,9 +685,8 @@ function buildRandomExpr(
 
         if( symName === 'Set' || symName === 'ReadonlySet' )
         {
-            const elemType = ( checker as any ).getTypeArguments?.( walkType as ts.TypeReference )?.[0]
-                || ( walkType as ts.TypeReference ).typeArguments?.[0]
-                || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const elemType = getTypeArguments( checker, walkType )[0]
+                || ({ getFlags : () => TypeFlags.Any } as any );
             const elemGen = buildRandomExpr( elemType, checker, '__r', `${depthExpr} + 1`, scope, visited, hoisted, recDefs );
             const minItems = constraints.find( c => c.type === 'minItems' )?.value as number | undefined;
             const maxItems = constraints.find( c => c.type === 'maxItems' )?.value as number | undefined;
@@ -677,11 +698,9 @@ function buildRandomExpr(
 
         if( symName === 'Map' || symName === 'ReadonlyMap' )
         {
-            const typeArgs = ( checker as any ).getTypeArguments?.( walkType as ts.TypeReference )
-                || ( walkType as ts.TypeReference ).typeArguments
-                || [];
-            const keyType = typeArgs[0] || ({ getFlags : () => ts.TypeFlags.Any } as any );
-            const valType = typeArgs[1] || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const typeArgs = getTypeArguments( checker, walkType );
+            const keyType = typeArgs[0] || ({ getFlags : () => TypeFlags.Any } as any );
+            const valType = typeArgs[1] || ({ getFlags : () => TypeFlags.Any } as any );
             assertValidMapKeyType( keyType, checker );
             const keyGen = buildRandomExpr( keyType, checker, '__rk', `${depthExpr} + 1`, scope, visited, hoisted, recDefs );
             const valGen = buildRandomExpr( valType, checker, '__rv', `${depthExpr} + 1`, scope, visited, hoisted, recDefs );
@@ -693,9 +712,9 @@ function buildRandomExpr(
             return `__tcRuntime.randMap( ${rngExpr}, ( __rk ) => ${keyGen}, ( __rv ) => ${valGen}, ${minExpr}, ${maxExpr} )`;
         }
 
-        if( typeof walkType.isUnion === 'function' && walkType.isUnion())
+        if( isUnionType( walkType ))
         {
-            const arms = walkType.types.filter( t => !( t.getFlags() & ts.TypeFlags.Never ));
+            const arms = getUnionOrIntersectionTypes( walkType ).filter( t => !( getTypeFlags( t ) & TypeFlags.Never ));
 
             if( arms.length === 0 )
             {
@@ -735,9 +754,9 @@ function buildRandomExpr(
             return `${allVar}[ __tcRuntime.randInt( ${rngExpr}, 0, ${armFns.length - 1} ) ]()`;
         }
 
-        if( typeof walkType.isIntersection === 'function' && walkType.isIntersection())
+        if( isIntersectionType( walkType ))
         {
-            const merged = tryMergeObjectTypes( walkType.types, checker, walkType );
+            const merged = tryMergeObjectTypes( getUnionOrIntersectionTypes( walkType ), checker, walkType );
 
             if( merged )
             {
@@ -756,7 +775,7 @@ function buildRandomExpr(
                 );
             }
 
-            const nonTag = walkType.types.filter( t => !isConstraintOnlyType( t, checker ) && !isBrandOnlyType( t, checker ));
+            const nonTag = getUnionOrIntersectionTypes( walkType ).filter( t => !isConstraintOnlyType( t, checker ) && !isBrandOnlyType( t, checker ));
 
             if( nonTag.length === 1 )
             {
@@ -776,8 +795,7 @@ function buildRandomExpr(
         {
             const decl = classIdentity.declaration;
             const fromGlobal = decl !== undefined
-                && decl.getSourceFile().isDeclarationFile
-                && !ts.isExternalModule( decl.getSourceFile());
+                && isDeclarationFile( getSourceFileOfNode( decl )) && !isExternalModule( getSourceFileOfNode( decl ));
             const ctorExpr = ( fromGlobal || !decl )
                 ? `( globalThis[${JSON.stringify( classIdentity.name )}] )`
                 : scope.bind( classIdentity );

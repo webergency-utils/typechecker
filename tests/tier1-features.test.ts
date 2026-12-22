@@ -1,7 +1,18 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    DiagnosticCategory,
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    getDefaultSession,
+    isTs7,
+    ts as rawTs
+}
+    from '../src/ts-compat.js';
 import * as path from 'path';
-import { emitAndImport, compileAndTransform, getCachedCompilerHost } from './helpers/compile.js';
+import { emitAndImport, compileAndTransform } from './helpers/compile.js';
 import { collectStaticConstraintDiagnostics } from '../src/transformer.js';
 import {
     createParser,
@@ -365,21 +376,25 @@ describe( 'Tier 1 Features', () =>
                 }
                 const bad: Config = { port: 3, env: 'dev' };
             `;
-            const opts: ts.CompilerOptions = {
-                target           : ts.ScriptTarget.ES2022,
-                module           : ts.ModuleKind.NodeNext,
-                moduleResolution : ts.ModuleResolutionKind.NodeNext,
+            const opts: Record<string, any> = {
+                target           : ScriptTarget.ES2022,
+                module           : ModuleKind.NodeNext,
+                moduleResolution : ModuleResolutionKind.NodeNext,
                 strict           : true,
                 skipLibCheck     : true,
                 types            : ['node']
             };
             const virtualFiles = new Map([[ file, code ]]);
-            const host = getCachedCompilerHost( opts, virtualFiles );
-            const program = ts.createProgram([file], opts, host );
-            const sf = program.getSourceFile( file )!;
+            const compatProg = getDefaultSession().createProgram({
+                rootNames       : [file],
+                compilerOptions : opts,
+                files           : virtualFiles
+            });
+            const sf = compatProg.getSourceFile( file )!;
 
             // Act
-            const diags = collectStaticConstraintDiagnostics( sf, program.getTypeChecker());
+            const diags = collectStaticConstraintDiagnostics( sf, compatProg.checker );
+            compatProg.dispose();
 
             // Assert
             expect( diags.length ).toBe( 2 );

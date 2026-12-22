@@ -26,7 +26,8 @@ import { generateParseCode } from '../src/engine/parse-generator.js';
 import { compileAndTransform, emitAndImport } from './helpers/compile.js';
 import { parse, serializer, stringify } from '../src/index.js';
 import { buildParser } from '../src/transformer.js';
-import ts from 'typescript';
+import type ts from 'typescript';
+import { TypeFlags, isIdentifier } from '../src/ts-compat.js';
 
 describe( 'Parse', () =>
 {
@@ -437,7 +438,7 @@ describe( 'Parse', () =>
     {
         it( 'emits JSON string parser for string types', () =>
         {
-            const dummyType: any = { getFlags : () => ts.TypeFlags.String };
+            const dummyType: any = { getFlags : () => TypeFlags.String };
             const code = generateParseCode( dummyType, {} as any, { from : 'json' });
 
             expect( code ).toContain( 'expectString' );
@@ -450,7 +451,7 @@ describe( 'Parse', () =>
 
         it( 'emits a passthrough body for any and unknown', () =>
         {
-            for( const flag of [ ts.TypeFlags.Any, ts.TypeFlags.Unknown ])
+            for( const flag of [ TypeFlags.Any, TypeFlags.Unknown ])
             {
                 const dummyType: any = { getFlags : () => flag };
                 const json = generateParseCode( dummyType, {} as any, { from : 'json' });
@@ -472,12 +473,12 @@ describe( 'Parse', () =>
 
         it( 'buildParser caches by type + mode + from', () =>
         {
-            const dummyType: any = { getFlags : () => ts.TypeFlags.String };
+            const dummyType: any = { getFlags : () => TypeFlags.String };
             const map = new Map<string, ts.Expression>();
             const ref = buildParser( dummyType, {} as any, map, 'hash_parse', { from : 'json', mode : 'strict' });
 
             expect( map.has( 'hash_parse_strict_json' )).toBe( true );
-            expect( ts.isIdentifier( ref ) && ref.text ).toBe( '__parse_hash_parse_strict_json' );
+            expect( isIdentifier( ref ) && ref.text ).toBe( '__parse_hash_parse_strict_json' );
 
             buildParser( dummyType, {} as any, map, 'hash_parse', { from : 'string', mode : 'strip' });
             expect( map.has( 'hash_parse_strip_string' )).toBe( true );
@@ -485,7 +486,7 @@ describe( 'Parse', () =>
 
         it( 'emits string-source parser without parseQueryString', () =>
         {
-            const dummyType: any = { getFlags : () => ts.TypeFlags.String };
+            const dummyType: any = { getFlags : () => TypeFlags.String };
             const code = generateParseCode( dummyType, {} as any, { from : 'string' });
 
             expect( code ).toContain( 'expectString' );
@@ -498,7 +499,7 @@ describe( 'Parse', () =>
         it( 'rejects non-scalar roots for from:string at codegen', () =>
         {
             const objectLike: any = {
-                getFlags           : () => ts.TypeFlags.Object,
+                getFlags           : () => TypeFlags.Object,
                 getProperties      : () => [],
                 getStringIndexType : () => undefined,
                 getNumberIndexType : () => undefined,

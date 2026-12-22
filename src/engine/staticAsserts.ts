@@ -1,6 +1,88 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    DiagnosticCategory,
+    IndexKind,
+    NodeFlags,
+    SymbolFlags,
+    SyntaxKind,
+    TypeFlags,
+    canHaveModifiers,
+    forEachChild,
+    getAliasedSymbol,
+    getContextualType,
+    getExportsOfModule,
+    getIndexInfoOfType,
+    getIndexTypeOfType,
+    getModifiers,
+    getNodeEnd,
+    getNodeStart,
+    getNodeText,
+    getNodeWidth,
+    getParent,
+    getPropertyOfType,
+    getShorthandAssignmentValueSymbol,
+    getSourceFileOfNode,
+    getSymbolAtLocation,
+    getSymbolDeclarations,
+    getSymbolFlags,
+    getSymbolName,
+    getSymbolValueDeclaration,
+    getTypeArguments,
+    getTypeAtLocation,
+    getTypeFlags,
+    getTypeFromTypeNode,
+    getTypeOfSymbol,
+    getTypeOfSymbolAtLocation,
+    getUnionOrIntersectionTypes,
+    isArrayType,
+    isDeclarationFile,
+    isIntersectionType,
+    isSatisfiesExpression,
+    isTs7,
+    isTupleType,
+    isUnionType,
+    isArrayLiteralExpression,
+    isArrowFunction,
+    isAsExpression,
+    isBigIntLiteral,
+    isBlock,
+    isCallExpression,
+    isExpression,
+    isFunctionLike,
+    isGetAccessorDeclaration,
+    isIdentifier,
+    isImportDeclaration,
+    isInterfaceDeclaration,
+    isIntersectionTypeNode,
+    isMethodDeclaration,
+    isNamedImports,
+    isNamespaceImport,
+    isNoSubstitutionTemplateLiteral,
+    isNumericLiteral,
+    isObjectLiteralExpression,
+    isParameter,
+    isParenthesizedExpression,
+    isPrefixUnaryExpression,
+    isPropertyAccessExpression,
+    isPropertyAssignment,
+    isPropertyDeclaration,
+    isPropertySignature,
+    isReturnStatement,
+    isSetAccessorDeclaration,
+    isShorthandPropertyAssignment,
+    isSpreadAssignment,
+    isSpreadElement,
+    isStringLiteral,
+    isTypeAliasDeclaration,
+    isTypeAssertionExpression,
+    isTypeReferenceNode,
+    isVariableDeclaration,
+    isVariableDeclarationList
+}
+    from '../ts-compat.js';
 import {
     formatConstraintMessage,
     isMultipleOfNumber,
@@ -70,11 +152,11 @@ const ALL_MACRO_FUNCTIONS: ReadonlySet<string> = new Set([
 ]);
 
 const UNRESOLVED_TYPE_FLAGS =
-    ts.TypeFlags.TypeParameter |
-    ts.TypeFlags.Conditional |
-    ts.TypeFlags.IndexedAccess |
-    ts.TypeFlags.Index |
-    ts.TypeFlags.Substitution;
+    TypeFlags.TypeParameter |
+    TypeFlags.Conditional |
+    TypeFlags.IndexedAccess |
+    TypeFlags.Index |
+    TypeFlags.Substitution;
 
 const extraImportSpecifiersByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
 
@@ -94,10 +176,10 @@ const MAX_STATIC_DEPTH = 8;
 
 function unwrapNonNullishType( type: ts.Type ): ts.Type
 {
-    if( typeof type.isUnion === 'function' && type.isUnion())
+    if( isUnionType( type ))
     {
-        const nonNullish = type.types.filter(
-            t => ( t.flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void )) === 0
+        const nonNullish = getUnionOrIntersectionTypes( type ).filter(
+            t => ( t.flags & ( TypeFlags.Undefined | TypeFlags.Null | TypeFlags.Void )) === 0
         );
 
         if( nonNullish.length === 1 ){ return nonNullish[0] }
@@ -114,7 +196,7 @@ function collectAllParsedConstraints(
 {
     const target = unwrapNonNullishType( type );
     const raw: ParsedConstraint[] = [];
-    const types = typeof target.isIntersection === 'function' && target.isIntersection() ? target.types : [target];
+    const types = isIntersectionType( target ) ? getUnionOrIntersectionTypes( target ) : [target];
 
     for( const sub of types )
     {
@@ -177,16 +259,14 @@ export function extractStaticConstraints(
 
 function getSymbolType( checker: ts.TypeChecker, symbol: ts.Symbol ): ts.Type | undefined
 {
-    const decl = symbol.valueDeclaration || symbol.declarations?.[0];
+    const decl = getSymbolValueDeclaration( symbol ) || getSymbolDeclarations( symbol )[0];
 
     if( !decl )
     {
-        return typeof ( checker as any ).getTypeOfSymbol === 'function'
-            ? ( checker as any ).getTypeOfSymbol( symbol )
-            : undefined;
+        return getTypeOfSymbol( checker, symbol );
     }
 
-    return checker.getTypeOfSymbolAtLocation( symbol, decl );
+    return getTypeOfSymbolAtLocation( checker,  symbol, decl );
 }
 
 type ConstantValue =
@@ -259,10 +339,10 @@ function applyStaticTransforms(
 export function unwrapExpression( expr: ts.Expression ): ts.Expression
 {
     while(
-        ts.isParenthesizedExpression( expr ) ||
-        ts.isAsExpression( expr ) ||
-        ( typeof ts.isSatisfiesExpression === 'function' && ts.isSatisfiesExpression( expr )) ||
-        ts.isTypeAssertionExpression( expr )
+        isParenthesizedExpression( expr ) ||
+        isAsExpression( expr ) ||
+        isSatisfiesExpression( expr ) ||
+        isTypeAssertionExpression( expr )
     )
     {
         expr = expr.expression;
@@ -292,23 +372,23 @@ function isReexportedTypecheckerModule(
 {
     try
     {
-        const modSym = checker.getSymbolAtLocation( importDecl.moduleSpecifier );
+        const modSym = getSymbolAtLocation( checker,  importDecl.moduleSpecifier );
 
         if( !modSym ){ return false }
 
-        const exports = checker.getExportsOfModule( modSym );
+        const exports = getExportsOfModule( checker,  modSym );
 
         for( const exp of exports )
         {
-            if( !ALL_MACRO_FUNCTIONS.has( exp.name )){ continue }
+            if( !ALL_MACRO_FUNCTIONS.has( getSymbolName( exp ))){ continue }
 
             let target = exp;
 
-            if(( target.flags & ts.SymbolFlags.Alias ) !== 0 )
+            if(( getSymbolFlags( target ) & SymbolFlags.Alias ) !== 0 )
             {
                 try
                 {
-                    target = checker.getAliasedSymbol( target );
+                    target = getAliasedSymbol( checker,  target );
                 }
                 catch
                 {
@@ -316,8 +396,8 @@ function isReexportedTypecheckerModule(
                 }
             }
 
-            const decl = target.valueDeclaration || target.declarations?.[0];
-            const declFile = decl?.getSourceFile()?.fileName;
+            const decl = getSymbolValueDeclaration( target ) || getSymbolDeclarations( target )[0];
+            const declFile = getSourceFileOfNode( decl )?.fileName;
 
             if( declFile && isTypecheckerOriginFile( declFile ))
             {
@@ -368,14 +448,14 @@ export function isTypecheckerImport(
     {
         try
         {
-            const modSym = checker.getSymbolAtLocation( importDecl.moduleSpecifier );
+            const modSym = getSymbolAtLocation( checker,  importDecl.moduleSpecifier );
 
             if( modSym )
             {
-                const exports = checker.getExportsOfModule( modSym );
+                const exports = getExportsOfModule( checker,  modSym );
 
-                return exports.some( s => s.name === 'jsonSchema' ) &&
-                    exports.some( s => s.name === 'standardSchema' );
+                return exports.some( s => getSymbolName( s ) === 'jsonSchema' ) &&
+                    exports.some( s => getSymbolName( s ) === 'standardSchema' );
             }
         }
         catch
@@ -410,15 +490,15 @@ function tryGetConstantObject( obj: ts.ObjectLiteralExpression ): Record<string,
 
     for( const prop of obj.properties )
     {
-        if( !ts.isPropertyAssignment( prop )){ return undefined }
+        if( !isPropertyAssignment( prop )){ return undefined }
 
         const name = prop.name;
 
-        if( !ts.isIdentifier( name ) && !ts.isStringLiteral( name )){ return undefined }
+        if( !isIdentifier( name ) && !isStringLiteral( name )){ return undefined }
 
         const inner = unwrapExpression( prop.initializer );
 
-        if( ts.isObjectLiteralExpression( inner ))
+        if( isObjectLiteralExpression( inner ))
         {
             const nested = tryGetConstantObject( inner );
 
@@ -447,17 +527,17 @@ export function tryGetConstantValue( expr: ts.Expression ): ConstantValue | unde
 {
     expr = unwrapExpression( expr );
 
-    if( ts.isNumericLiteral( expr ))
+    if( isNumericLiteral( expr ))
     {
         return { kind : 'number', value : Number( expr.text ) };
     }
 
-    if( ts.isBigIntLiteral( expr ))
+    if( isBigIntLiteral( expr ))
     {
         return { kind : 'number', value : BigInt( expr.text.slice( 0, -1 )) };
     }
 
-    if( ts.isPrefixUnaryExpression( expr ) && expr.operator === ts.SyntaxKind.MinusToken )
+    if( isPrefixUnaryExpression( expr ) && expr.operator === SyntaxKind.MinusToken )
     {
         const inner = tryGetConstantValue( expr.operand );
 
@@ -469,7 +549,7 @@ export function tryGetConstantValue( expr: ts.Expression ): ConstantValue | unde
         }
     }
 
-    if( ts.isPrefixUnaryExpression( expr ) && expr.operator === ts.SyntaxKind.PlusToken )
+    if( isPrefixUnaryExpression( expr ) && expr.operator === SyntaxKind.PlusToken )
     {
         const inner = tryGetConstantValue( expr.operand );
 
@@ -479,22 +559,22 @@ export function tryGetConstantValue( expr: ts.Expression ): ConstantValue | unde
         }
     }
 
-    if( ts.isStringLiteral( expr ) || ts.isNoSubstitutionTemplateLiteral( expr ))
+    if( isStringLiteral( expr ) || isNoSubstitutionTemplateLiteral( expr ))
     {
         return { kind : 'string', value : expr.text };
     }
 
-    if( ts.isArrayLiteralExpression( expr ))
+    if( isArrayLiteralExpression( expr ))
     {
         const items: any[] = [];
 
         for( const el of expr.elements )
         {
-            if( ts.isSpreadElement( el )){ return undefined }
+            if( isSpreadElement( el )){ return undefined }
 
             const unwrappedEl = unwrapExpression( el );
 
-            if( ts.isObjectLiteralExpression( unwrappedEl ))
+            if( isObjectLiteralExpression( unwrappedEl ))
             {
                 const objVal = tryGetConstantObject( unwrappedEl );
 
@@ -514,19 +594,19 @@ export function tryGetConstantValue( expr: ts.Expression ): ConstantValue | unde
         return { kind : 'array', value : items };
     }
 
-    if( ts.isObjectLiteralExpression( expr ))
+    if( isObjectLiteralExpression( expr ))
     {
         let keyCount = 0;
 
         for( const prop of expr.properties )
         {
-            if( ts.isSpreadAssignment( prop )){ return undefined }
+            if( isSpreadAssignment( prop )){ return undefined }
 
-            if( ts.isPropertyAssignment( prop ) ||
-                ts.isShorthandPropertyAssignment( prop ) ||
-                ts.isMethodDeclaration( prop ) ||
-                ts.isGetAccessorDeclaration( prop ) ||
-                ts.isSetAccessorDeclaration( prop ))
+            if( isPropertyAssignment( prop ) ||
+                isShorthandPropertyAssignment( prop ) ||
+                isMethodDeclaration( prop ) ||
+                isGetAccessorDeclaration( prop ) ||
+                isSetAccessorDeclaration( prop ))
             {
                 keyCount++;
             }
@@ -1213,15 +1293,15 @@ function createDiagnostic(
     code    : number = LITERAL_CONSTRAINT_DIAGNOSTIC_CODE
 ): ts.Diagnostic
 {
-    const start = node.getStart();
-    const length = node.getWidth();
+    const start = getNodeStart( node );
+    const length = getNodeWidth( node );
 
     return {
-        file        : node.getSourceFile(),
+        file        : getSourceFileOfNode( node ),
         start,
         length,
         messageText : message,
-        category    : ts.DiagnosticCategory.Error,
+        category    : DiagnosticCategory.Error,
         code,
         source      : 'webergency-typechecker'
     };
@@ -1235,18 +1315,18 @@ function checkTypeNodeContradictions(
     extraJsDoc? : ParsedConstraint[]
 ): void
 {
-    if( ts.isTypeReferenceNode( typeNode ) && !typeNode.typeArguments?.length && ( !extraJsDoc || extraJsDoc.length === 0 ))
+    if( isTypeReferenceNode( typeNode ) && !typeNode.typeArguments?.length && ( !extraJsDoc || extraJsDoc.length === 0 ))
     {
-        const sym = checker.getSymbolAtLocation( typeNode.typeName );
-        const decl = sym?.declarations?.[0];
+        const sym = getSymbolAtLocation( checker,  typeNode.typeName );
+        const decl = getSymbolDeclarations( sym )[0];
 
-        if( decl && decl.getSourceFile() === sourceFile )
+        if( decl && getSourceFileOfNode( decl ) === sourceFile )
         {
             return;
         }
     }
 
-    const type = wrapTypeNodeWithJsDoc( typeNode, checker.getTypeFromTypeNode( typeNode ), checker );
+    const type = wrapTypeNodeWithJsDoc( typeNode, getTypeFromTypeNode( checker,  typeNode ), checker );
     const parsedConstraints = collectAllParsedConstraints( type, checker, extraJsDoc );
 
     for( const msg of evaluateConstraintContradictions( parsedConstraints ))
@@ -1294,7 +1374,7 @@ function checkExpressionAgainstType(
                 }
             }
         }
-        else if( ts.isArrayLiteralExpression( unwrapped ) && !unwrapped.elements.some( ts.isSpreadElement ))
+        else if( isArrayLiteralExpression( unwrapped ) && !unwrapped.elements.some( isSpreadElement ))
         {
             const lengthOnly = constraints.filter( c => c.type === 'minItems' || c.type === 'maxItems' );
 
@@ -1311,11 +1391,11 @@ function checkExpressionAgainstType(
         }
     }
 
-    if( ts.isObjectLiteralExpression( unwrapped ))
+    if( isObjectLiteralExpression( unwrapped ))
     {
         checkObjectLiteral( unwrapped, type, checker, diagnostics, anchorNode, depth, propPath );
     }
-    else if( ts.isArrayLiteralExpression( unwrapped ))
+    else if( isArrayLiteralExpression( unwrapped ))
     {
         checkArrayLiteral( unwrapped, type, checker, diagnostics, anchorNode, depth, propPath );
     }
@@ -1380,20 +1460,20 @@ function checkRuntimeConstantAgainstType(
         const peeled = peelTaggedIntersection( type, checker );
         let baseType = peeled ? peeled.base : type;
 
-        if( typeof baseType.isIntersection === 'function' && baseType.isIntersection())
+        if( isIntersectionType( baseType ))
         {
-            const arrayArm = baseType.types.find( t => checker.isTupleType( t ) || checker.isArrayType( t ));
+            const arrayArm = getUnionOrIntersectionTypes( baseType ).find( t => isTupleType( checker,  t ) || isArrayType( checker,  t ));
 
             if( arrayArm ){ baseType = arrayArm }
         }
 
-        if( checker.isTupleType( baseType ))
+        if( isTupleType( checker,  baseType ))
         {
             const typeArgs = checker.getTypeArguments( baseType as ts.TypeReference );
 
             for( let i = 0; i < val.length; i++ )
             {
-                const slotType = typeArgs[i] ?? checker.getIndexTypeOfType( baseType, ts.IndexKind.Number );
+                const slotType = typeArgs[i] ?? getIndexTypeOfType( checker,  baseType, IndexKind.Number );
 
                 if( slotType )
                 {
@@ -1402,10 +1482,10 @@ function checkRuntimeConstantAgainstType(
                 }
             }
         }
-        else if( checker.isArrayType( baseType ))
+        else if( isArrayType( checker,  baseType ))
         {
             const elemType = checker.getTypeArguments( baseType as ts.TypeReference )[0]
-                ?? checker.getIndexTypeOfType( baseType, ts.IndexKind.Number );
+                ?? getIndexTypeOfType( checker,  baseType, IndexKind.Number );
 
             if( elemType )
             {
@@ -1421,7 +1501,7 @@ function checkRuntimeConstantAgainstType(
     {
         for( const [propName, propVal] of Object.entries( val as Record<string, unknown> ))
         {
-            const symbol = checker.getPropertyOfType( type, propName );
+            const symbol = getPropertyOfType( checker,  type, propName );
 
             if( !symbol ){ continue }
 
@@ -1445,35 +1525,35 @@ function resolveStaticParseSource(
 
     const unwrapped = unwrapExpression( optsArg );
 
-    if( ts.isIdentifier( unwrapped ) && unwrapped.text === 'undefined' ){ return 'json' }
+    if( isIdentifier( unwrapped ) && unwrapped.text === 'undefined' ){ return 'json' }
 
-    if( ts.isStringLiteral( unwrapped )){ return 'json' }
+    if( isStringLiteral( unwrapped )){ return 'json' }
 
     let objLit: ts.ObjectLiteralExpression | undefined;
 
-    if( ts.isObjectLiteralExpression( unwrapped ))
+    if( isObjectLiteralExpression( unwrapped ))
     {
         objLit = unwrapped;
     }
-    else if( ts.isIdentifier( unwrapped ))
+    else if( isIdentifier( unwrapped ))
     {
-        const sym = checker.getSymbolAtLocation( unwrapped );
-        const decl = sym?.valueDeclaration || sym?.declarations?.[0];
+        const sym = getSymbolAtLocation( checker,  unwrapped );
+        const decl = getSymbolValueDeclaration( sym ) || getSymbolDeclarations( sym )[0];
 
         if(
             decl &&
-            ts.isVariableDeclaration( decl ) &&
+            isVariableDeclaration( decl ) &&
             decl.initializer &&
-            decl.parent &&
-            ts.isVariableDeclarationList( decl.parent ) &&
-            ( decl.parent.flags & ts.NodeFlags.Const ) !== 0
+            getParent( decl ) &&
+            isVariableDeclarationList( getParent( decl )) &&
+            ( getParent( decl ).flags & NodeFlags.Const ) !== 0
         )
         {
             const init = unwrapExpression( decl.initializer );
 
-            if( ts.isStringLiteral( init )){ return 'json' }
+            if( isStringLiteral( init )){ return 'json' }
 
-            if( ts.isObjectLiteralExpression( init )){ objLit = init }
+            if( isObjectLiteralExpression( init )){ objLit = init }
         }
     }
 
@@ -1484,13 +1564,13 @@ function resolveStaticParseSource(
 
     for( const prop of objLit.properties )
     {
-        if( ts.isSpreadAssignment( prop ))
+        if( isSpreadAssignment( prop ))
         {
             hasUnknownSpread = true;
             continue;
         }
 
-        const propName = prop.name && ( ts.isIdentifier( prop.name ) || ts.isStringLiteral( prop.name ))
+        const propName = prop.name && ( isIdentifier( prop.name ) || isStringLiteral( prop.name ))
             ? prop.name.text
             : undefined;
 
@@ -1498,11 +1578,11 @@ function resolveStaticParseSource(
 
         hasUnknownSpread = false;
 
-        if( ts.isPropertyAssignment( prop ))
+        if( isPropertyAssignment( prop ))
         {
             const init = unwrapExpression( prop.initializer );
 
-            if( ts.isStringLiteral( init ) && ( init.text === 'json' || init.text === 'query' || init.text === 'string' ))
+            if( isStringLiteral( init ) && ( init.text === 'json' || init.text === 'query' || init.text === 'string' ))
             {
                 resolvedFrom = init.text;
                 continue;
@@ -1528,14 +1608,14 @@ function checkArrayLiteral(
     const peeled = peelTaggedIntersection( type, checker );
     let baseType = peeled ? peeled.base : type;
 
-    if( typeof baseType.isIntersection === 'function' && baseType.isIntersection())
+    if( isIntersectionType( baseType ))
     {
-        const arrayArm = baseType.types.find( t => checker.isTupleType( t ) || checker.isArrayType( t ));
+        const arrayArm = getUnionOrIntersectionTypes( baseType ).find( t => isTupleType( checker,  t ) || isArrayType( checker,  t ));
 
         if( arrayArm ){ baseType = arrayArm }
     }
 
-    if( checker.isTupleType( baseType ))
+    if( isTupleType( checker,  baseType ))
     {
         const typeArgs = checker.getTypeArguments( baseType as ts.TypeReference );
 
@@ -1543,9 +1623,9 @@ function checkArrayLiteral(
         {
             const el = arr.elements[i];
 
-            if( ts.isSpreadElement( el )){ continue }
+            if( isSpreadElement( el )){ continue }
 
-            const slotType = typeArgs[i] ?? checker.getIndexTypeOfType( baseType, ts.IndexKind.Number );
+            const slotType = typeArgs[i] ?? getIndexTypeOfType( checker,  baseType, IndexKind.Number );
 
             if( slotType )
             {
@@ -1553,10 +1633,10 @@ function checkArrayLiteral(
             }
         }
     }
-    else if( checker.isArrayType( baseType ))
+    else if( isArrayType( checker,  baseType ))
     {
         const elemType = checker.getTypeArguments( baseType as ts.TypeReference )[0]
-            ?? checker.getIndexTypeOfType( baseType, ts.IndexKind.Number );
+            ?? getIndexTypeOfType( checker,  baseType, IndexKind.Number );
 
         if( !elemType ){ return }
 
@@ -1564,7 +1644,7 @@ function checkArrayLiteral(
         {
             const el = arr.elements[i];
 
-            if( ts.isSpreadElement( el )){ continue }
+            if( isSpreadElement( el )){ continue }
 
             checkExpressionAgainstType( el, elemType, checker, diagnostics, anchorNode, depth + 1, undefined, `${propPath}[${i}]` );
         }
@@ -1583,14 +1663,14 @@ function checkObjectLiteral(
 {
     for( const prop of obj.properties )
     {
-        if( ts.isPropertyAssignment( prop ))
+        if( isPropertyAssignment( prop ))
         {
             const name = prop.name;
 
-            if( !ts.isIdentifier( name ) && !ts.isStringLiteral( name )){ continue }
+            if( !isIdentifier( name ) && !isStringLiteral( name )){ continue }
 
             const propName = name.text;
-            const symbol = checker.getPropertyOfType( type, propName );
+            const symbol = getPropertyOfType( checker,  type, propName );
 
             if( !symbol ){ continue }
 
@@ -1602,10 +1682,10 @@ function checkObjectLiteral(
             const childPath = propPath ? `${propPath}.${propName}` : propName;
             checkExpressionAgainstType( prop.initializer, propType, checker, diagnostics, anchorNode, depth + 1, propJsDoc, childPath );
         }
-        else if( ts.isShorthandPropertyAssignment( prop ))
+        else if( isShorthandPropertyAssignment( prop ))
         {
             const propName = prop.name.text;
-            const symbol = checker.getPropertyOfType( type, propName );
+            const symbol = getPropertyOfType( checker,  type, propName );
 
             if( !symbol ){ continue }
 
@@ -1613,14 +1693,14 @@ function checkObjectLiteral(
 
             if( !propType ){ continue }
 
-            const valueSymbol = checker.getShorthandAssignmentValueSymbol( prop );
-            const decl = valueSymbol?.valueDeclaration;
+            const valueSymbol = getShorthandAssignmentValueSymbol( checker,  prop );
+            const decl = getSymbolValueDeclaration( valueSymbol );
 
-            if( !decl || !ts.isVariableDeclaration( decl ) || !decl.initializer ){ continue }
+            if( !decl || !isVariableDeclaration( decl ) || !decl.initializer ){ continue }
 
-            if( !decl.parent || !ts.isVariableDeclarationList( decl.parent )){ continue }
+            if( !getParent( decl ) || !isVariableDeclarationList( getParent( decl ))){ continue }
 
-            if(( decl.parent.flags & ts.NodeFlags.Const ) === 0 ){ continue }
+            if(( getParent( decl ).flags & NodeFlags.Const ) === 0 ){ continue }
 
             const propJsDoc = extractPropertyJsDocInfo( symbol, checker ).constraints;
             const childPath = propPath ? `${propPath}.${propName}` : propName;
@@ -1640,16 +1720,16 @@ function checkObjectLiteral(
 
 function findEnclosingFunction( node: ts.Node ): ts.FunctionLikeDeclaration | undefined
 {
-    let current = node.parent;
+    let current = getParent( node );
 
     while( current )
     {
-        if( ts.isFunctionLike( current ))
+        if( isFunctionLike( current ))
         {
             return current as ts.FunctionLikeDeclaration;
         }
 
-        current = current.parent;
+        current = getParent( current );
     }
 
     return undefined;
@@ -1664,9 +1744,9 @@ function findUnresolvedTypeError(
 {
     if( depth > MAX_STATIC_DEPTH || visited.has( type )){ return undefined }
 
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if(( flags & ts.TypeFlags.TypeParameter ) !== 0 )
+    if(( flags & TypeFlags.TypeParameter ) !== 0 )
     {
         const name = typeSymbolName( type ) || 'T';
 
@@ -1675,11 +1755,11 @@ function findUnresolvedTypeError(
 
     if(( flags & UNRESOLVED_TYPE_FLAGS ) !== 0 )
     {
-        const kind = ( flags & ts.TypeFlags.Conditional ) !== 0
+        const kind = ( flags & TypeFlags.Conditional ) !== 0
             ? 'conditional type'
-            : ( flags & ts.TypeFlags.IndexedAccess ) !== 0
+            : ( flags & TypeFlags.IndexedAccess ) !== 0
                 ? 'indexed access type'
-                : ( flags & ts.TypeFlags.Index ) !== 0
+                : ( flags & TypeFlags.Index ) !== 0
                     ? 'index (keyof) type'
                     : 'substitution type';
 
@@ -1690,9 +1770,9 @@ function findUnresolvedTypeError(
 
     try
     {
-        if( !( flags & ts.TypeFlags.Boolean ) && typeof type.isUnion === 'function' && type.isUnion())
+        if( !( flags & TypeFlags.Boolean ) && isUnionType( type ))
         {
-            for( const arm of type.types )
+            for( const arm of getUnionOrIntersectionTypes( type ))
             {
                 const err = findUnresolvedTypeError( arm, checker, visited, depth + 1 );
 
@@ -1702,9 +1782,9 @@ function findUnresolvedTypeError(
             return undefined;
         }
 
-        if( typeof type.isIntersection === 'function' && type.isIntersection())
+        if( isIntersectionType( type ))
         {
-            for( const arm of type.types )
+            for( const arm of getUnionOrIntersectionTypes( type ))
             {
                 if( isConstraintOnlyType( arm, checker ) || isBrandOnlyType( arm, checker )){ continue }
 
@@ -1729,7 +1809,7 @@ function findUnresolvedTypeError(
             return undefined;
         }
 
-        if( checker.isTupleType( type ) || checker.isArrayType( type ) || symName === 'Set' || symName === 'ReadonlySet' || symName === 'Map' || symName === 'ReadonlyMap' )
+        if( isTupleType( checker,  type ) || isArrayType( checker,  type ) || symName === 'Set' || symName === 'ReadonlySet' || symName === 'Map' || symName === 'ReadonlyMap' )
         {
             const typeArgs = checker.getTypeArguments( type as ts.TypeReference ) || ( type as ts.TypeReference ).typeArguments || [];
 
@@ -1744,7 +1824,7 @@ function findUnresolvedTypeError(
         }
 
         if(
-            ( flags & ts.TypeFlags.Object ) !== 0 &&
+            ( flags & TypeFlags.Object ) !== 0 &&
             typeof type.getCallSignatures === 'function' &&
             type.getCallSignatures().length === 0 &&
             typeof type.getConstructSignatures === 'function' &&
@@ -1761,7 +1841,7 @@ function findUnresolvedTypeError(
                 if( err ){ return err }
             }
 
-            const strIndex = checker.getIndexInfoOfType( type, ts.IndexKind.String );
+            const strIndex = getIndexInfoOfType( checker,  type, IndexKind.String );
 
             if( strIndex )
             {
@@ -1779,15 +1859,15 @@ function findUnresolvedTypeError(
 
 function resolveReturnCheckType( fn: ts.FunctionLikeDeclaration, checker: ts.TypeChecker ): ts.Type
 {
-    const rawType = checker.getTypeFromTypeNode( fn.type! );
-    const isAsync = ts.canHaveModifiers( fn )
-        && ( ts.getModifiers( fn )?.some( m => m.kind === ts.SyntaxKind.AsyncKeyword ) ?? false );
+    const rawType = getTypeFromTypeNode( checker,  fn.type! );
+    const isAsync = canHaveModifiers( fn )
+        && ( getModifiers( fn )?.some( m => m.kind === SyntaxKind.AsyncKeyword ) ?? false );
 
     if( isAsync && typeof ( checker as any ).getAwaitedType === 'function' )
     {
         const awaited = ( checker as any ).getAwaitedType( rawType ) ?? rawType;
 
-        if( ts.isTypeReferenceNode( fn.type! ) && fn.type!.typeArguments?.[0])
+        if( isTypeReferenceNode( fn.type! ) && fn.type!.typeArguments?.[0])
         {
             return wrapTypeNodeWithJsDoc( fn.type!.typeArguments[0], awaited, checker );
         }
@@ -1813,9 +1893,9 @@ export function collectStaticConstraintDiagnostics(
 
     for( const statement of sourceFile.statements )
     {
-        if( !ts.isImportDeclaration( statement )){ continue }
+        if( !isImportDeclaration( statement )){ continue }
 
-        const moduleName = ts.isStringLiteral( statement.moduleSpecifier )
+        const moduleName = isStringLiteral( statement.moduleSpecifier )
             ? statement.moduleSpecifier.text
             : '';
 
@@ -1823,7 +1903,7 @@ export function collectStaticConstraintDiagnostics(
 
         const bindings = statement.importClause?.namedBindings;
 
-        if( bindings && ts.isNamedImports( bindings ))
+        if( bindings && isNamedImports( bindings ))
         {
             for( const element of bindings.elements )
             {
@@ -1835,7 +1915,7 @@ export function collectStaticConstraintDiagnostics(
                 }
             }
         }
-        else if( bindings && ts.isNamespaceImport( bindings ))
+        else if( bindings && isNamespaceImport( bindings ))
         {
             helperNamespaces.set( bindings.name.text, bindings );
         }
@@ -1843,15 +1923,15 @@ export function collectStaticConstraintDiagnostics(
 
     const visit = ( node: ts.Node ) =>
     {
-        if( ts.isTypeAliasDeclaration( node ))
+        if( isTypeAliasDeclaration( node ))
         {
-            const sym = checker.getSymbolAtLocation( node.name );
+            const sym = getSymbolAtLocation( checker,  node.name );
             const extraJsDoc = sym ? extractPropertyJsDocInfo( sym, checker ).constraints : undefined;
             checkTypeNodeContradictions( node.type, checker, rawDiagnostics, sourceFile, extraJsDoc );
         }
-        else if( ts.isInterfaceDeclaration( node ))
+        else if( isInterfaceDeclaration( node ))
         {
-            const ifaceType = checker.getTypeAtLocation( node );
+            const ifaceType = getTypeAtLocation( checker,  node );
             const parsedConstraints = collectAllParsedConstraints( ifaceType, checker );
 
             for( const msg of evaluateConstraintContradictions( parsedConstraints ))
@@ -1859,35 +1939,35 @@ export function collectStaticConstraintDiagnostics(
                 rawDiagnostics.push( createDiagnostic( node.name, msg, CONTRADICTORY_CONSTRAINT_DIAGNOSTIC_CODE ));
             }
         }
-        else if( ts.isPropertySignature( node ) && node.type )
+        else if( isPropertySignature( node ) && node.type )
         {
-            const sym = checker.getSymbolAtLocation( node.name );
+            const sym = getSymbolAtLocation( checker,  node.name );
             const extraJsDoc = sym ? extractPropertyJsDocInfo( sym, checker ).constraints : undefined;
             checkTypeNodeContradictions( node.type, checker, rawDiagnostics, sourceFile, extraJsDoc );
         }
         else if(
-            ( ts.isVariableDeclaration( node ) || ts.isPropertyDeclaration( node ) || ts.isParameter( node )) &&
+            ( isVariableDeclaration( node ) || isPropertyDeclaration( node ) || isParameter( node )) &&
             node.type
         )
         {
-            const sym = checker.getSymbolAtLocation( node.name );
+            const sym = getSymbolAtLocation( checker,  node.name );
             const extraJsDoc = sym ? extractPropertyJsDocInfo( sym, checker ).constraints : undefined;
             checkTypeNodeContradictions( node.type, checker, rawDiagnostics, sourceFile, extraJsDoc );
 
             if( node.initializer )
             {
-                const declPath = ts.isIdentifier( node.name ) ? node.name.text : '';
-                const type = wrapTypeNodeWithJsDoc( node.type, checker.getTypeFromTypeNode( node.type ), checker );
+                const declPath = isIdentifier( node.name ) ? node.name.text : '';
+                const type = wrapTypeNodeWithJsDoc( node.type, getTypeFromTypeNode( checker,  node.type ), checker );
                 checkExpressionAgainstType( node.initializer, type, checker, rawDiagnostics, undefined, 0, extraJsDoc, declPath );
             }
         }
-        else if( ts.isAsExpression( node ) || ts.isSatisfiesExpression( node ))
+        else if( isAsExpression( node ) || isSatisfiesExpression( node ))
         {
             checkTypeNodeContradictions( node.type, checker, rawDiagnostics, sourceFile );
-            const type = wrapTypeNodeWithJsDoc( node.type, checker.getTypeFromTypeNode( node.type ), checker );
+            const type = wrapTypeNodeWithJsDoc( node.type, getTypeFromTypeNode( checker,  node.type ), checker );
             checkExpressionAgainstType( node.expression, type, checker, rawDiagnostics );
         }
-        else if( ts.isReturnStatement( node ) && node.expression )
+        else if( isReturnStatement( node ) && node.expression )
         {
             const enclosingFn = findEnclosingFunction( node );
 
@@ -1897,41 +1977,41 @@ export function collectStaticConstraintDiagnostics(
                 checkExpressionAgainstType( node.expression, returnType, checker, rawDiagnostics );
             }
         }
-        else if( ts.isArrowFunction( node ) && node.type && !ts.isBlock( node.body ))
+        else if( isArrowFunction( node ) && node.type && !isBlock( node.body ))
         {
             const returnType = resolveReturnCheckType( node, checker );
             checkExpressionAgainstType( node.body, returnType, checker, rawDiagnostics );
         }
-        else if( ts.isCallExpression( node ))
+        else if( isCallExpression( node ))
         {
             let fnName: string | undefined;
 
-            if( ts.isIdentifier( node.expression ))
+            if( isIdentifier( node.expression ))
             {
                 const entry = helperBindings.get( node.expression.text );
 
                 if( entry )
                 {
-                    const sym = checker.getSymbolAtLocation( node.expression );
+                    const sym = getSymbolAtLocation( checker,  node.expression );
 
-                    if( !sym?.declarations?.length || sym.declarations.includes( entry.decl ))
+                    if( !getSymbolDeclarations( sym ).length || getSymbolDeclarations( sym ).includes( entry.decl ))
                     {
                         fnName = entry.importedName;
                     }
                 }
             }
             else if(
-                ts.isPropertyAccessExpression( node.expression ) &&
-                ts.isIdentifier( node.expression.expression )
+                isPropertyAccessExpression( node.expression ) &&
+                isIdentifier( node.expression.expression )
             )
             {
                 const nsDecl = helperNamespaces.get( node.expression.expression.text );
 
                 if( nsDecl )
                 {
-                    const sym = checker.getSymbolAtLocation( node.expression.expression );
+                    const sym = getSymbolAtLocation( checker,  node.expression.expression );
 
-                    if( !sym?.declarations?.length || sym.declarations.includes( nsDecl ))
+                    if( !getSymbolDeclarations( sym ).length || getSymbolDeclarations( sym ).includes( nsDecl ))
                     {
                         fnName = node.expression.name.text;
                     }
@@ -1946,7 +2026,7 @@ export function collectStaticConstraintDiagnostics(
                 {
                     checkTypeNodeContradictions( typeNode, checker, rawDiagnostics, sourceFile );
 
-                    const rawType = checker.getTypeFromTypeNode( typeNode );
+                    const rawType = getTypeFromTypeNode( checker,  typeNode );
                     const unresolvedMsg = findUnresolvedTypeError( rawType, checker );
 
                     if( unresolvedMsg )
@@ -2002,7 +2082,7 @@ export function collectStaticConstraintDiagnostics(
                 }
                 else if( node.arguments[0])
                 {
-                    const argType = checker.getTypeAtLocation( node.arguments[0]);
+                    const argType = getTypeAtLocation( checker,  node.arguments[0]);
                     const unresolvedMsg = findUnresolvedTypeError( argType, checker );
 
                     if( unresolvedMsg )
@@ -2013,16 +2093,16 @@ export function collectStaticConstraintDiagnostics(
             }
         }
 
-        if( ts.isFunctionLike( node ) && node.type )
+        if( isFunctionLike( node ) && node.type )
         {
-            const targetTypeNode = ts.isTypeReferenceNode( node.type ) && node.type.typeArguments?.[0] &&
-                ts.canHaveModifiers( node ) && ( ts.getModifiers( node )?.some( m => m.kind === ts.SyntaxKind.AsyncKeyword ) ?? false )
+            const targetTypeNode = isTypeReferenceNode( node.type ) && node.type.typeArguments?.[0] &&
+                canHaveModifiers( node ) && ( getModifiers( node )?.some( m => m.kind === SyntaxKind.AsyncKeyword ) ?? false )
                 ? node.type.typeArguments[0]
                 : node.type;
             checkTypeNodeContradictions( targetTypeNode, checker, rawDiagnostics, sourceFile );
         }
 
-        ts.forEachChild( node, visit );
+        forEachChild( node, visit );
     };
 
     visit( sourceFile );
@@ -2059,7 +2139,7 @@ const PAIRED_BOUND_TAG_NAMES: ReadonlyArray<readonly [ string, string ]> = [
 
 function getEntityRightmostName( name: ts.EntityName ): string
 {
-    return ts.isIdentifier( name ) ? name.text : name.right.text;
+    return isIdentifier( name ) ? name.text : name.right.text;
 }
 
 function buildSwapFix(
@@ -2068,10 +2148,10 @@ function buildSwapFix(
     secondNode : ts.Node
 ): ts.CodeFixAction
 {
-    const firstStart = firstNode.getStart( sourceFile );
-    const secondStart = secondNode.getStart( sourceFile );
-    const firstText = firstNode.getText( sourceFile );
-    const secondText = secondNode.getText( sourceFile );
+    const firstStart = getNodeStart( firstNode, sourceFile );
+    const secondStart = getNodeStart( secondNode, sourceFile );
+    const firstText = getNodeText( firstNode, sourceFile );
+    const secondText = getNodeText( secondNode, sourceFile );
 
     return {
         fixName     : 'swapConstraintBounds',
@@ -2080,8 +2160,8 @@ function buildSwapFix(
             {
                 fileName    : sourceFile.fileName,
                 textChanges : [
-                    { span : { start : firstStart, length : firstNode.getWidth( sourceFile ) }, newText : secondText },
-                    { span : { start : secondStart, length : secondNode.getWidth( sourceFile ) }, newText : firstText }
+                    { span : { start : firstStart, length : getNodeWidth( firstNode, sourceFile ) }, newText : secondText },
+                    { span : { start : secondStart, length : getNodeWidth( secondNode, sourceFile ) }, newText : firstText }
                 ]
             }
         ]
@@ -2090,34 +2170,34 @@ function buildSwapFix(
 
 function resolveLiteralTargetType( expr: ts.Expression, checker: ts.TypeChecker ): ts.Type | undefined
 {
-    const ctxType = checker.getContextualType( expr );
+    const ctxType = getContextualType( checker,  expr );
 
     if( ctxType ){ return ctxType }
 
     let curr: ts.Node = expr;
 
-    while( curr.parent && ts.isParenthesizedExpression( curr.parent ))
+    while( getParent( curr ) && isParenthesizedExpression( getParent( curr )))
     {
-        curr = curr.parent;
+        curr = getParent( curr );
     }
 
-    const parent = curr.parent;
+    const parent = getParent( curr );
 
-    if( parent && ( ts.isAsExpression( parent ) || ts.isSatisfiesExpression( parent )))
+    if( parent && ( isAsExpression( parent ) || isSatisfiesExpression( parent )))
     {
-        return wrapTypeNodeWithJsDoc( parent.type, checker.getTypeFromTypeNode( parent.type ), checker );
+        return wrapTypeNodeWithJsDoc( parent.type, getTypeFromTypeNode( checker,  parent.type ), checker );
     }
 
-    if( parent && ( ts.isVariableDeclaration( parent ) || ts.isPropertyDeclaration( parent ) || ts.isParameter( parent )) && parent.type )
+    if( parent && ( isVariableDeclaration( parent ) || isPropertyDeclaration( parent ) || isParameter( parent )) && parent.type )
     {
-        return wrapTypeNodeWithJsDoc( parent.type, checker.getTypeFromTypeNode( parent.type ), checker );
+        return wrapTypeNodeWithJsDoc( parent.type, getTypeFromTypeNode( checker,  parent.type ), checker );
     }
 
-    if( parent && ts.isCallExpression( parent ) && parent.typeArguments?.[0])
+    if( parent && isCallExpression( parent ) && parent.typeArguments?.[0])
     {
         const typeNode = parent.typeArguments[0];
 
-        return wrapTypeNodeWithJsDoc( typeNode, checker.getTypeFromTypeNode( typeNode ), checker );
+        return wrapTypeNodeWithJsDoc( typeNode, getTypeFromTypeNode( checker,  typeNode ), checker );
     }
 
     return undefined;
@@ -2142,20 +2222,20 @@ export function collectCodeFixesAtPosition(
 
     const visit = ( node: ts.Node ): void =>
     {
-        const nodeStart = node.getStart( sourceFile );
-        const nodeEnd = node.getEnd();
+        const nodeStart = getNodeStart( node, sourceFile );
+        const nodeEnd = getNodeEnd( node );
 
         if( nodeEnd < start || nodeStart > end ){ return }
 
         if( wantsContradictionFix )
         {
-            if( ts.isTypeReferenceNode( node ) && node.typeArguments && node.typeArguments.length >= 2 )
+            if( isTypeReferenceNode( node ) && node.typeArguments && node.typeArguments.length >= 2 )
             {
                 const tagName = getEntityRightmostName( node.typeName );
 
                 if(
                     COMPOSITE_RANGE_TAG_NAMES.has( tagName ) &&
-                    evaluateConstraintContradictions( collectAllParsedConstraints( checker.getTypeFromTypeNode( node ), checker )).length > 0
+                    evaluateConstraintContradictions( collectAllParsedConstraints( getTypeFromTypeNode( checker,  node ), checker )).length > 0
                 )
                 {
                     fixes.push( buildSwapFix( sourceFile, node.typeArguments[0], node.typeArguments[1]));
@@ -2164,13 +2244,13 @@ export function collectCodeFixesAtPosition(
                 }
             }
 
-            if( ts.isIntersectionTypeNode( node ))
+            if( isIntersectionTypeNode( node ))
             {
                 const refsByName = new Map<string, ts.TypeNode>();
 
                 for( const member of node.types )
                 {
-                    if( ts.isTypeReferenceNode( member ) && member.typeArguments && member.typeArguments.length >= 1 )
+                    if( isTypeReferenceNode( member ) && member.typeArguments && member.typeArguments.length >= 1 )
                     {
                         refsByName.set( getEntityRightmostName( member.typeName ), member.typeArguments[0]);
                     }
@@ -2184,7 +2264,7 @@ export function collectCodeFixesAtPosition(
                     if(
                         minArg &&
                         maxArg &&
-                        evaluateConstraintContradictions( collectAllParsedConstraints( checker.getTypeFromTypeNode( node ), checker )).length > 0
+                        evaluateConstraintContradictions( collectAllParsedConstraints( getTypeFromTypeNode( checker,  node ), checker )).length > 0
                     )
                     {
                         fixes.push( buildSwapFix( sourceFile, minArg, maxArg ));
@@ -2195,7 +2275,7 @@ export function collectCodeFixesAtPosition(
             }
         }
 
-        if( wantsLiteralClamp && ts.isExpression( node ))
+        if( wantsLiteralClamp && isExpression( node ))
         {
             const c = tryGetConstantValue( node );
 
@@ -2272,7 +2352,7 @@ export function collectCodeFixesAtPosition(
             }
         }
 
-        ts.forEachChild( node, visit );
+        forEachChild( node, visit );
     };
 
     visit( sourceFile );
@@ -2288,6 +2368,8 @@ const STATIC_DIAGNOSTICS_INSTALLED = Symbol.for( '@webergency-utils/typechecker:
  */
 export function installStaticConstraintDiagnostics( program: ts.Program ): ts.Diagnostic[]
 {
+    if( isTs7 || typeof program?.getSemanticDiagnostics !== 'function' ){ return [] }
+
     if(( program as any )[STATIC_DIAGNOSTICS_INSTALLED])
     {
         return ( program as any )[STATIC_DIAGNOSTICS_INSTALLED] as ts.Diagnostic[];
@@ -2299,7 +2381,7 @@ export function installStaticConstraintDiagnostics( program: ts.Program ): ts.Di
 
     const getForFile = ( sourceFile: ts.SourceFile ): ts.Diagnostic[] =>
     {
-        if( sourceFile.isDeclarationFile || sourceFile.fileName.includes( 'node_modules' ))
+        if( isDeclarationFile( sourceFile ) || sourceFile.fileName.includes( 'node_modules' ))
         {
             return [];
         }

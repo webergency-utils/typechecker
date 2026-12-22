@@ -2,7 +2,8 @@ import { describe, it, expect, beforeAll, expectTypeOf, vi } from 'vitest';
 import { createRequire } from 'module';
 import * as fs from 'fs';
 import * as path from 'path';
-import ts from 'typescript';
+import type ts from 'typescript';
+import { ts as rawTs } from '../src/ts-compat.js';
 import { emitAndImport, compileAndTransform } from './helpers/compile.js';
 import pluginInit from '../src/plugin.js';
 import {
@@ -305,7 +306,7 @@ describe( 'Audit Bugfixes Regression Suite (Groups 1-21)', () =>
         };
 
         // Act
-        const pluginObj = pluginInit({ typescript : ts });
+        const pluginObj = pluginInit({ typescript : rawTs as typeof ts });
         const proxy = pluginObj.create({ languageService : fakeLs } as any );
         const diags = proxy.getSemanticDiagnostics( 'test.ts' );
 

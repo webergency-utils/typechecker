@@ -177,7 +177,7 @@ describe( 'Casing + Defaults + original optionality', () =>
                 export const run = ( input: unknown ) => assert<Cased>( input );
             ` );
 
-            expect( compiled ).toContain( 'v = 8080' );
+            expect( compiled ).toMatch( /v\s*=\s*8080/ );
             expect( compiled ).toMatch( /\["port", true, __val_[0-9a-f]+, true\]/ );
             expect( compiled ).not.toContain( 'validators.optional(' );
         });

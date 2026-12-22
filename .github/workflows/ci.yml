@@ -58,6 +58,39 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  test-ts-versions:
+    name: Test (TypeScript ${{ matrix.typescript-version }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        typescript-version: [ '6', '7.1' ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build package
+        run: npm run build
+
+      - name: Install TypeScript ${{ matrix.typescript-version }}
+        run: npm install --no-save --legacy-peer-deps "typescript@${{ matrix.typescript-version }}"
+
+      - name: Run tests (TypeScript ${{ matrix.typescript-version }})
+        run: npx vitest run
+
   test-cross-os:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

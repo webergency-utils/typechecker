@@ -1,20 +1,29 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    EmitHint,
+    ScriptKind,
+    ScriptTarget,
+    getDefaultSession,
+    stripNodePositions
+}
+    from '../src/ts-compat.js';
 import { objectToAst } from '../src/engine/resolver.js';
 
-function printExpr( expr: ts.Expression ): string 
+function printExpr( expr: ts.Expression ): string
 {
-    const strip = ( node: ts.Node ): ts.Node => 
+    const session = getDefaultSession();
+    const handle = session.createSourceFile( 'ast.ts', '', ScriptTarget.Latest, ScriptKind.TS );
+
+    try
     {
-        const cloned = ts.visitEachChild( node, strip, undefined );
-        const res = { ...cloned, pos : -1, end : -1 };
-        Object.setPrototypeOf( res, Object.getPrototypeOf( cloned ));
-
-        return res;
-    };
-    const file = ts.createSourceFile( 'ast.ts', '', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS );
-
-    return ts.createPrinter().printNode( ts.EmitHint.Expression, ts.visitNode( expr, strip ) as ts.Expression, file );
+        return session.printNode( stripNodePositions( expr ), handle.sourceFile, { emitHint : EmitHint.Expression });
+    }
+    finally
+    {
+        handle.dispose();
+    }
 }
 
 describe( 'resolver objectToAst', () => 

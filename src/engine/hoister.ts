@@ -1,4 +1,46 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    NodeFlags,
+    SyntaxKind,
+    factory,
+    forEachChild,
+    isArrowFunction,
+    isBindingElement,
+    isClassDeclaration,
+    isClassExpression,
+    isComputedPropertyName,
+    isEnumDeclaration,
+    isExportDeclaration,
+    isExpressionStatement,
+    isFunctionDeclaration,
+    isFunctionExpression,
+    isGetAccessorDeclaration,
+    isIdentifier,
+    isImportDeclaration,
+    isInterfaceDeclaration,
+    isMethodDeclaration,
+    isModuleDeclaration,
+    isNamedExports,
+    isNamedImports,
+    isNamespaceImport,
+    isOmittedExpression,
+    isParameter,
+    isPropertyAccessExpression,
+    isPropertyAssignment,
+    isPropertyDeclaration,
+    isQualifiedName,
+    isSetAccessorDeclaration,
+    isShorthandPropertyAssignment,
+    isStringLiteral,
+    isTypeAliasDeclaration,
+    isTypeNode,
+    isTypeParameterDeclaration,
+    isVariableDeclaration,
+    isVariableStatement,
+    visitEachChild
+}
+    from '../ts-compat.js';
 import type { ICustomFunctionImport } from './customFns.js';
 
 const RUNTIME_NS = '__tcRuntime';
@@ -224,59 +266,59 @@ class NamedImportRegistry
                 this.#taken.add( nsName );
 
                 imports.push(
-                    ts.factory.createImportDeclaration(
+                    factory.createImportDeclaration(
                         undefined,
-                        ts.factory.createImportClause(
+                        factory.createImportClause(
                             false,
                             undefined,
-                            ts.factory.createNamespaceImport( ts.factory.createIdentifier( nsName ))
+                            factory.createNamespaceImport( factory.createIdentifier( nsName ))
                         ),
-                        ts.factory.createStringLiteral( mod ),
+                        factory.createStringLiteral( mod ),
                         undefined
                     )
                 );
 
                 const elements = entries.map(([ importedName, localName ]) =>
-                    ts.factory.createBindingElement(
+                    factory.createBindingElement(
                         undefined,
-                        ts.factory.createIdentifier( importedName ),
-                        ts.factory.createIdentifier( localName ),
+                        factory.createIdentifier( importedName ),
+                        factory.createIdentifier( localName ),
                         undefined
                     )
                 );
 
                 locals.push(
-                    ts.factory.createVariableStatement(
+                    factory.createVariableStatement(
                         undefined,
-                        ts.factory.createVariableDeclarationList([
-                            ts.factory.createVariableDeclaration(
-                                ts.factory.createObjectBindingPattern( elements ),
+                        factory.createVariableDeclarationList([
+                            factory.createVariableDeclaration(
+                                factory.createObjectBindingPattern( elements ),
                                 undefined,
                                 undefined,
-                                ts.factory.createIdentifier( nsName )
+                                factory.createIdentifier( nsName )
                             )
-                        ], ts.NodeFlags.Const )
+                        ], NodeFlags.Const )
                     )
                 );
             }
             else
             {
                 const specifiers = entries.map(([ importedName, localName ]) =>
-                    ts.factory.createImportSpecifier(
+                    factory.createImportSpecifier(
                         false,
-                        ts.factory.createIdentifier( importedName ),
-                        ts.factory.createIdentifier( localName )
+                        factory.createIdentifier( importedName ),
+                        factory.createIdentifier( localName )
                     )
                 );
                 imports.push(
-                    ts.factory.createImportDeclaration(
+                    factory.createImportDeclaration(
                         undefined,
-                        ts.factory.createImportClause(
+                        factory.createImportClause(
                             false,
                             undefined,
-                            ts.factory.createNamedImports( specifiers )
+                            factory.createNamedImports( specifiers )
                         ),
-                        ts.factory.createStringLiteral( mod ),
+                        factory.createStringLiteral( mod ),
                         undefined
                     )
                 );
@@ -447,7 +489,7 @@ export function hoistEmitLocals(
 
     for( const statement of sourceFile.statements )
     {
-        if( inPrologue && ts.isExpressionStatement( statement ) && ts.isStringLiteral( statement.expression ))
+        if( inPrologue && isExpressionStatement( statement ) && isStringLiteral( statement.expression ))
         {
             directives.push( statement );
             continue;
@@ -455,7 +497,7 @@ export function hoistEmitLocals(
 
         inPrologue = false;
 
-        if( ts.isImportDeclaration( statement ))
+        if( isImportDeclaration( statement ))
         {
             rawExistingImports.push( statement );
         }
@@ -497,7 +539,7 @@ export function hoistEmitLocals(
         importStatements.push( customFunctionImport( custom ));
     }
 
-    return ts.factory.updateSourceFile( sourceFile,
+    return factory.updateSourceFile( sourceFile,
         [
             ...directives,
             ...importStatements,
@@ -524,8 +566,8 @@ function rewriteValidatorExpr( expr: ts.Expression, registry: NamedImportRegistr
     const visit = ( node: ts.Node ): ts.Node =>
     {
         if(
-            ts.isPropertyAccessExpression( node ) &&
-            ts.isIdentifier( node.expression ) &&
+            isPropertyAccessExpression( node ) &&
+            isIdentifier( node.expression ) &&
             node.expression.text === VALIDATORS_NAME
         )
         {
@@ -533,10 +575,10 @@ function rewriteValidatorExpr( expr: ts.Expression, registry: NamedImportRegistr
             const target = VALIDATOR_PROP_TARGETS[prop] ?? { mod : MOD_VALIDATORS, name : prop };
             const local = registry.use( target.mod, target.name );
 
-            return ts.factory.createIdentifier( local );
+            return factory.createIdentifier( local );
         }
 
-        return ts.visitEachChild( node, visit, undefined );
+        return visitEachChild( node, visit, undefined );
     };
 
     return visit( expr ) as ts.Expression;
@@ -552,8 +594,8 @@ function rewriteDomainRuntimeExpr(
     const visit = ( node: ts.Node ): ts.Node =>
     {
         if(
-            ts.isPropertyAccessExpression( node ) &&
-            ts.isIdentifier( node.expression ) &&
+            isPropertyAccessExpression( node ) &&
+            isIdentifier( node.expression ) &&
             node.expression.text === RUNTIME_NS
         )
         {
@@ -561,10 +603,10 @@ function rewriteDomainRuntimeExpr(
             const target = resolveRuntimeTarget( domain, prop );
             const local = registry.use( target.mod, target.name );
 
-            return ts.factory.createIdentifier( local );
+            return factory.createIdentifier( local );
         }
 
-        return ts.visitEachChild( node, visit, undefined );
+        return visitEachChild( node, visit, undefined );
     };
 
     return visit( expr ) as ts.Expression;
@@ -576,8 +618,8 @@ function rewriteSentinelsToNamed( statement: ts.Statement, registry: NamedImport
     const visit = ( node: ts.Node ): ts.Node =>
     {
         if(
-            ts.isPropertyAccessExpression( node ) &&
-            ts.isIdentifier( node.expression )
+            isPropertyAccessExpression( node ) &&
+            isIdentifier( node.expression )
         )
         {
             const domain = SENTINEL_TO_DOMAIN.get( node.expression.text );
@@ -587,11 +629,11 @@ function rewriteSentinelsToNamed( statement: ts.Statement, registry: NamedImport
                 const target = resolveRuntimeTarget( domain, node.name.text );
                 const local = registry.use( target.mod, target.name );
 
-                return ts.factory.createIdentifier( local );
+                return factory.createIdentifier( local );
             }
         }
 
-        return ts.visitEachChild( node, visit, undefined );
+        return visitEachChild( node, visit, undefined );
     };
 
     return visit( statement ) as ts.Statement;
@@ -604,14 +646,14 @@ function collectUsedSentinels( sourceFile: ts.SourceFile ): Set<RuntimeDomain>
 
     const visit = ( node: ts.Node ) =>
     {
-        if( ts.isPropertyAccessExpression( node ))
+        if( isPropertyAccessExpression( node ))
         {
             visit( node.expression );
 
             return;
         }
 
-        if( ts.isIdentifier( node ))
+        if( isIdentifier( node ))
         {
             const domain = SENTINEL_TO_DOMAIN.get( node.text );
 
@@ -620,10 +662,10 @@ function collectUsedSentinels( sourceFile: ts.SourceFile ): Set<RuntimeDomain>
             return;
         }
 
-        ts.forEachChild( node, visit );
+        forEachChild( node, visit );
     };
 
-    ts.forEachChild( sourceFile, visit );
+    forEachChild( sourceFile, visit );
 
     return used;
 }
@@ -638,20 +680,20 @@ function collectStatementIdentifierRefs(
     const visit = ( node: ts.Node, inType: boolean ) =>
     {
         if(
-            ts.isTypeNode( node ) ||
-            ts.isTypeAliasDeclaration( node ) ||
-            ts.isInterfaceDeclaration( node ) ||
-            ts.isTypeParameterDeclaration( node )
+            isTypeNode( node ) ||
+            isTypeAliasDeclaration( node ) ||
+            isInterfaceDeclaration( node ) ||
+            isTypeParameterDeclaration( node )
         )
         {
-            ts.forEachChild( node, child => visit( child, true ));
+            forEachChild( node, child => visit( child, true ));
 
             return;
         }
 
-        if( ts.isExportDeclaration( node ))
+        if( isExportDeclaration( node ))
         {
-            if( !node.moduleSpecifier && node.exportClause && ts.isNamedExports( node.exportClause ))
+            if( !node.moduleSpecifier && node.exportClause && isNamedExports( node.exportClause ))
             {
                 for( const el of node.exportClause.elements )
                 {
@@ -666,23 +708,23 @@ function collectStatementIdentifierRefs(
             return;
         }
 
-        if( ts.isPropertyAccessExpression( node ))
+        if( isPropertyAccessExpression( node ))
         {
             visit( node.expression, inType );
 
             return;
         }
 
-        if( ts.isQualifiedName( node ))
+        if( isQualifiedName( node ))
         {
             visit( node.left, true );
 
             return;
         }
 
-        if( ts.isPropertyAssignment( node ))
+        if( isPropertyAssignment( node ))
         {
-            if( ts.isComputedPropertyName( node.name ))
+            if( isComputedPropertyName( node.name ))
             {
                 visit( node.name.expression, inType );
             }
@@ -692,7 +734,7 @@ function collectStatementIdentifierRefs(
             return;
         }
 
-        if( ts.isShorthandPropertyAssignment( node ))
+        if( isShorthandPropertyAssignment( node ))
         {
             valueRefs.add( node.name.text );
 
@@ -704,7 +746,7 @@ function collectStatementIdentifierRefs(
             return;
         }
 
-        if( ts.isVariableDeclaration( node ))
+        if( isVariableDeclaration( node ))
         {
             if( node.type ){ visit( node.type, true ) }
 
@@ -713,7 +755,7 @@ function collectStatementIdentifierRefs(
             return;
         }
 
-        if( ts.isParameter( node ))
+        if( isParameter( node ))
         {
             if( node.type ){ visit( node.type, true ) }
 
@@ -722,7 +764,7 @@ function collectStatementIdentifierRefs(
             return;
         }
 
-        if( ts.isFunctionDeclaration( node ) || ts.isFunctionExpression( node ) || ts.isArrowFunction( node ))
+        if( isFunctionDeclaration( node ) || isFunctionExpression( node ) || isArrowFunction( node ))
         {
             for( const tp of node.typeParameters || []){ visit( tp, true ) }
 
@@ -735,13 +777,13 @@ function collectStatementIdentifierRefs(
             return;
         }
 
-        if( ts.isClassDeclaration( node ) || ts.isClassExpression( node ))
+        if( isClassDeclaration( node ) || isClassExpression( node ))
         {
             for( const tp of node.typeParameters || []){ visit( tp, true ) }
 
             for( const hc of node.heritageClauses || [])
             {
-                const hcType = hc.token === ts.SyntaxKind.ImplementsKeyword;
+                const hcType = hc.token === SyntaxKind.ImplementsKeyword;
                 visit( hc, hcType );
             }
 
@@ -750,9 +792,9 @@ function collectStatementIdentifierRefs(
             return;
         }
 
-        if( ts.isMethodDeclaration( node ) || ts.isGetAccessorDeclaration( node ) || ts.isSetAccessorDeclaration( node ))
+        if( isMethodDeclaration( node ) || isGetAccessorDeclaration( node ) || isSetAccessorDeclaration( node ))
         {
-            if( ts.isComputedPropertyName( node.name )){ visit( node.name.expression, inType ) }
+            if( isComputedPropertyName( node.name )){ visit( node.name.expression, inType ) }
 
             for( const tp of node.typeParameters || []){ visit( tp, true ) }
 
@@ -765,9 +807,9 @@ function collectStatementIdentifierRefs(
             return;
         }
 
-        if( ts.isPropertyDeclaration( node ))
+        if( isPropertyDeclaration( node ))
         {
-            if( ts.isComputedPropertyName( node.name )){ visit( node.name.expression, inType ) }
+            if( isComputedPropertyName( node.name )){ visit( node.name.expression, inType ) }
 
             if( node.type ){ visit( node.type, true ) }
 
@@ -776,14 +818,14 @@ function collectStatementIdentifierRefs(
             return;
         }
 
-        if( ts.isIdentifier( node ))
+        if( isIdentifier( node ))
         {
             if( !inType ){ valueRefs.add( node.text ) }
 
             return;
         }
 
-        ts.forEachChild( node, child => visit( child, inType ));
+        forEachChild( node, child => visit( child, inType ));
     };
 
     for( const stmt of statements )
@@ -808,7 +850,7 @@ function pruneRootImportDeclaration(
     const keepDefaultAsValue = Boolean( defaultName && valueRefs.has( defaultName.text ));
     const bindings = clause.namedBindings;
 
-    if( bindings && ts.isNamespaceImport( bindings ))
+    if( bindings && isNamespaceImport( bindings ))
     {
         const nsName = bindings.name.text;
 
@@ -817,7 +859,7 @@ function pruneRootImportDeclaration(
         return undefined;
     }
 
-    if( bindings && ts.isNamedImports( bindings ))
+    if( bindings && isNamedImports( bindings ))
     {
         const keptValue: ts.ImportSpecifier[] = [];
 
@@ -836,13 +878,13 @@ function pruneRootImportDeclaration(
             return undefined;
         }
 
-        return ts.factory.updateImportDeclaration(
+        return factory.updateImportDeclaration(
             decl,
             decl.modifiers,
-            ts.factory.createImportClause(
+            factory.createImportClause(
                 false,
                 keepDefaultAsValue ? defaultName : undefined,
-                keptValue.length > 0 ? ts.factory.createNamedImports( keptValue ) : undefined
+                keptValue.length > 0 ? factory.createNamedImports( keptValue ) : undefined
             ),
             decl.moduleSpecifier,
             decl.attributes
@@ -861,21 +903,21 @@ function pruneRootImportDeclaration(
  */
 function customFunctionImport( custom: ICustomFunctionImport ): ts.Statement
 {
-    const local = ts.factory.createIdentifier( custom.localName );
+    const local = factory.createIdentifier( custom.localName );
     const clause = custom.importedName === 'default'
-        ? ts.factory.createImportClause( false, local, undefined )
-        : ts.factory.createImportClause( false, undefined, ts.factory.createNamedImports([
-            ts.factory.createImportSpecifier(
+        ? factory.createImportClause( false, local, undefined )
+        : factory.createImportClause( false, undefined, factory.createNamedImports([
+            factory.createImportSpecifier(
                 false,
-                ts.factory.createIdentifier( custom.importedName ),
+                factory.createIdentifier( custom.importedName ),
                 local
             )
         ]));
 
-    return ts.factory.createImportDeclaration(
+    return factory.createImportDeclaration(
         undefined,
         clause,
-        ts.factory.createStringLiteral( custom.module ),
+        factory.createStringLiteral( custom.module ),
         undefined
     );
 }
@@ -883,16 +925,16 @@ function customFunctionImport( custom: ICustomFunctionImport ): ts.Statement
 
 function constStatement( name: string, initializer: ts.Expression ): ts.Statement
 {
-    return ts.factory.createVariableStatement(
+    return factory.createVariableStatement(
         undefined,
-        ts.factory.createVariableDeclarationList([
-            ts.factory.createVariableDeclaration(
-                ts.factory.createIdentifier( name ),
+        factory.createVariableDeclarationList([
+            factory.createVariableDeclaration(
+                factory.createIdentifier( name ),
                 undefined,
                 undefined,
                 initializer
             )
-        ], ts.NodeFlags.Const )
+        ], NodeFlags.Const )
     );
 }
 
@@ -916,25 +958,25 @@ function collectAllBindingNames( sourceFile: ts.SourceFile ): Set<string>
 
     const visit = ( node: ts.Node ) =>
     {
-        if( ts.isVariableDeclaration( node ) || ts.isParameter( node ) || ts.isBindingElement( node ))
+        if( isVariableDeclaration( node ) || isParameter( node ) || isBindingElement( node ))
         {
             addBindingName( node.name, names );
         }
-        else if( ts.isImportDeclaration( node ))
+        else if( isImportDeclaration( node ))
         {
             addImportNames( node, names );
         }
-        else if( ts.isFunctionDeclaration( node ) || ts.isFunctionExpression( node ) ||
-            ts.isClassDeclaration( node ) || ts.isClassExpression( node ) ||
-            ts.isEnumDeclaration( node ) || ts.isModuleDeclaration( node ))
+        else if( isFunctionDeclaration( node ) || isFunctionExpression( node ) ||
+            isClassDeclaration( node ) || isClassExpression( node ) ||
+            isEnumDeclaration( node ) || isModuleDeclaration( node ))
         {
-            if( node.name && ts.isIdentifier( node.name )){ names.add( node.name.text ) }
+            if( node.name && isIdentifier( node.name )){ names.add( node.name.text ) }
         }
 
-        ts.forEachChild( node, visit );
+        forEachChild( node, visit );
     };
 
-    ts.forEachChild( sourceFile, visit );
+    forEachChild( sourceFile, visit );
 
     return names;
 }
@@ -946,7 +988,7 @@ export function collectBindingNames( statements: readonly ts.Statement[]): Set<s
 
     for( const statement of statements )
     {
-        if( ts.isVariableStatement( statement ))
+        if( isVariableStatement( statement ))
         {
             for( const decl of statement.declarationList.declarations )
             {
@@ -956,12 +998,12 @@ export function collectBindingNames( statements: readonly ts.Statement[]): Set<s
             continue;
         }
 
-        if( ts.isFunctionDeclaration( statement ) ||
-            ts.isClassDeclaration( statement ) ||
-            ts.isEnumDeclaration( statement ) ||
-            ts.isModuleDeclaration( statement ))
+        if( isFunctionDeclaration( statement ) ||
+            isClassDeclaration( statement ) ||
+            isEnumDeclaration( statement ) ||
+            isModuleDeclaration( statement ))
         {
-            if( statement.name && ts.isIdentifier( statement.name ))
+            if( statement.name && isIdentifier( statement.name ))
             {
                 names.add( statement.name.text );
             }
@@ -969,7 +1011,7 @@ export function collectBindingNames( statements: readonly ts.Statement[]): Set<s
             continue;
         }
 
-        if( ts.isImportDeclaration( statement ))
+        if( isImportDeclaration( statement ))
         {
             addImportNames( statement, names );
         }
@@ -991,7 +1033,7 @@ function addImportNames( statement: ts.ImportDeclaration, names: Set<string> )
 
     if( !bindings ){ return }
 
-    if( ts.isNamespaceImport( bindings ))
+    if( isNamespaceImport( bindings ))
     {
         names.add( bindings.name.text );
 
@@ -1007,7 +1049,7 @@ function addImportNames( statement: ts.ImportDeclaration, names: Set<string> )
 
 function addBindingName( name: ts.BindingName, names: Set<string> )
 {
-    if( ts.isIdentifier( name ))
+    if( isIdentifier( name ))
     {
         names.add( name.text );
 
@@ -1016,7 +1058,7 @@ function addBindingName( name: ts.BindingName, names: Set<string> )
 
     for( const element of name.elements )
     {
-        if( ts.isOmittedExpression( element )){ continue }
+        if( isOmittedExpression( element )){ continue }
 
         addBindingName( element.name, names );
     }

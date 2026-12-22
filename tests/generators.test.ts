@@ -1,5 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    EmitHint,
+    NewLineKind,
+    ScriptKind,
+    ScriptTarget,
+    factory,
+    getDefaultSession,
+    stripNodePositions
+}
+    from '../src/ts-compat.js';
 import 
 {
     templateToAst,
@@ -25,26 +36,22 @@ import
 } 
     from '../src/engine/generators.js';
 
-function stripPositions<T extends ts.Node>( node: T ): T 
+function printExpr( expr: ts.Expression ): string
 {
-    const visitor = ( n: ts.Node ): ts.Node => 
+    const session = getDefaultSession();
+    const handle = session.createSourceFile( 'gen.ts', '', ScriptTarget.Latest, ScriptKind.TS );
+
+    try
     {
-        const cloned = ts.visitEachChild( n, visitor, undefined );
-        const res = { ...cloned, pos : -1, end : -1 };
-        Object.setPrototypeOf( res, Object.getPrototypeOf( cloned ));
-
-        return res as ts.Node;
-    };
-
-    return ts.visitNode( node, visitor ) as T;
-}
-
-function printExpr( expr: ts.Expression ): string 
-{
-    const file = ts.createSourceFile( 'gen.ts', '', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS );
-    const printer = ts.createPrinter({ newLine : ts.NewLineKind.LineFeed });
-
-    return printer.printNode( ts.EmitHint.Expression, stripPositions( expr ), file );
+        return session.printNode( stripNodePositions( expr ), handle.sourceFile, {
+            emitHint : EmitHint.Expression,
+            newLine  : NewLineKind.LineFeed
+        });
+    }
+    finally
+    {
+        handle.dispose();
+    }
 }
 
 describe( 'generators', () => 
@@ -86,7 +93,7 @@ describe( 'generators', () =>
         {
             // Arrange
             const tpl = templateToAst( '(v) => __CHILD__(v)' );
-            const child = ts.factory.createIdentifier( 'validators.number' );
+            const child = factory.createIdentifier( 'validators.number' );
 
             // Act
             const injected = injectNodes( tpl, { '__CHILD__' : child });
@@ -138,7 +145,7 @@ describe( 'generators', () =>
             expect( printExpr( createInstanceOfCheck( 'Date' ))).toContain( 'validators.instanceOf' );
             expect( printExpr( createInstanceOfCheck( 'Date' ))).toContain( '"Date"' );
 
-            const ctorExpr = printExpr( createInstanceOfCheck( ts.factory.createIdentifier( 'Mailer' )));
+            const ctorExpr = printExpr( createInstanceOfCheck( factory.createIdentifier( 'Mailer' )));
             expect( ctorExpr ).toContain( 'validators.instanceOf(v, path, ctx, Mailer)' );
             expect( ctorExpr ).not.toContain( '"Mailer"' );
         });
@@ -218,14 +225,14 @@ describe( 'generators', () =>
                 { type : 'maxProperties', value : 4 },
                 {
                     type        : 'contains',
-                    nestedCheck : ts.factory.createIdentifier( 'itemCheck' ),
+                    nestedCheck : factory.createIdentifier( 'itemCheck' ),
                     message     : 'need match'
                 },
                 { type : 'minContains', value : 2 },
                 { type : 'maxContains', value : 4 },
                 {
                     type        : 'propertyNames',
-                    nestedCheck : ts.factory.createIdentifier( 'keyCheck' )
+                    nestedCheck : factory.createIdentifier( 'keyCheck' )
                 },
                 { type : 'custom', value : 'startsWithWeb' },
                 { type : 'requires', value : '.password' },

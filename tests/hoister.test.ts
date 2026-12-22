@@ -1,15 +1,24 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    NewLineKind,
+    ScriptKind,
+    ScriptTarget,
+    factory,
+    getDefaultSession
+}
+    from '../src/ts-compat.js';
 import { hoistEmitLocals } from '../src/engine/hoister.js';
 
 function printSource( file: ts.SourceFile ): string
 {
-    return ts.createPrinter({ newLine : ts.NewLineKind.LineFeed }).printFile( file );
+    return getDefaultSession().printFile( file, { newLine : NewLineKind.LineFeed });
 }
 
 function sourceFrom( code: string ): ts.SourceFile
 {
-    return ts.createSourceFile( 'hoist.ts', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS );
+    return getDefaultSession().createSourceFile( 'hoist.ts', code, ScriptTarget.Latest, ScriptKind.TS ).sourceFile;
 }
 
 function exprFrom( code: string ): ts.Expression
@@ -73,8 +82,8 @@ describe( 'hoister', () =>
         // Arrange
         const source = sourceFrom( 'export const ready = true;' );
         const schemas = new Map<string, ts.Expression>([
-            ['only', ts.factory.createObjectLiteralExpression([
-                ts.factory.createPropertyAssignment( 'type', ts.factory.createStringLiteral( 'string' ))
+            ['only', factory.createObjectLiteralExpression([
+                factory.createPropertyAssignment( 'type', factory.createStringLiteral( 'string' ))
             ])]
         ]);
 
@@ -100,8 +109,8 @@ describe( 'hoister', () =>
             ['dup', exprFrom( 'validators.number' )]
         ]);
         const schemas = new Map<string, ts.Expression>([
-            ['dup', ts.factory.createObjectLiteralExpression([
-                ts.factory.createPropertyAssignment( 'type', ts.factory.createStringLiteral( 'number' ))
+            ['dup', factory.createObjectLiteralExpression([
+                factory.createPropertyAssignment( 'type', factory.createStringLiteral( 'number' ))
             ])]
         ]);
 

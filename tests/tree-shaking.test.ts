@@ -2,58 +2,54 @@ import { describe, it, expect } from 'vitest';
 import * as esbuild from 'esbuild';
 import * as fs from 'fs';
 import * as path from 'path';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    getDefaultSession
+}
+    from '../src/ts-compat.js';
 import { getEsmTransformer, emitAndImport, emitAndRequire } from './helpers/compile.js';
 
 function transformEsm( source: string, name: string ): string
 {
     const fileName = path.resolve( `./${name}.ts` );
-    const opts: ts.CompilerOptions =
+    const opts: Record<string, any> =
     {
-        target           : ts.ScriptTarget.ES2022,
-        module           : ts.ModuleKind.ESNext,
-        moduleResolution : ts.ModuleResolutionKind.Bundler,
+        target           : ScriptTarget.ES2022,
+        module           : ModuleKind.ESNext,
+        moduleResolution : ModuleResolutionKind.Bundler,
         strict           : true,
         skipLibCheck     : true
     };
-    const baseHost = ts.createCompilerHost( opts );
-    const host: ts.CompilerHost =
+    const compatProg = getDefaultSession().createProgram({
+        rootNames       : [fileName],
+        compilerOptions : opts,
+        files           : new Map([[ fileName, source ]])
+    });
+
+    try
     {
-        ...baseHost,
-        getSourceFile( file, languageVersion, onError, shouldCreateNewSourceFile )
-        {
-            if( path.resolve( file ) === fileName )
-            {
-                return ts.createSourceFile( file, source, languageVersion, true );
-            }
+        const sourceFile = compatProg.getSourceFile( fileName );
 
-            return baseHost.getSourceFile( file, languageVersion, onError, shouldCreateNewSourceFile );
-        },
-        fileExists( file )
-        {
-            return path.resolve( file ) === fileName || baseHost.fileExists( file );
-        },
-        readFile( file )
-        {
-            return path.resolve( file ) === fileName ? source : baseHost.readFile( file );
-        }
-    };
+        if( !sourceFile ){ throw new Error( `Could not load ${fileName}` ) }
 
-    const program = ts.createProgram([ fileName ], opts, host );
-    const sourceFile = program.getSourceFile( fileName );
+        let emitted = '';
+        const runTf = getEsmTransformer( compatProg.program )( undefined );
+        compatProg.emitTransformed({
+            files     : [fileName],
+            transform : ( sf ) => runTf( sf ),
+            writeFile : ( _file, text ) => { emitted = text }
+        });
 
-    if( !sourceFile ){ throw new Error( `Could not load ${fileName}` ) }
-
-    let emitted = '';
-    program.emit(
-        sourceFile,
-        ( _file, text ) => { emitted = text },
-        undefined,
-        false,
-        { before : [ getEsmTransformer( program ) ] }
-    );
-
-    return emitted;
+        return emitted;
+    }
+    finally
+    {
+        compatProg.dispose();
+    }
 }
 
 async function bundleEsm( jsCode: string, minify: boolean = false ): Promise<{ code : string, bytes : number, inputs : string[], emittedInputs : string[] }>

@@ -1,4 +1,65 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ElementFlags,
+    IndexKind,
+    SymbolFlags,
+    SyntaxKind,
+    TypeFlags,
+    canHaveModifiers,
+    createSyntheticIntersectionType,
+    createSyntheticUnionType,
+    getAliasSymbol,
+    getAliasedSymbol,
+    getAnyType,
+    getBigIntLiteralValue,
+    getBooleanLiteralValue as compatGetBooleanLiteralValue,
+    getCallSignatures,
+    getDocumentationComment,
+    getIndexInfoOfType,
+    getIndexInfosOfType,
+    getJsDocTagsOfSymbol,
+    getJsDocTypeNode,
+    getModifiers,
+    getPropertiesOfType,
+    getPropertyOfType,
+    getSourceFileOfNode,
+    getStringMappingTarget,
+    getSymbolAtLocation,
+    getSymbolDeclarations,
+    getSymbolExports,
+    getSymbolFlags,
+    getSymbolName,
+    getSymbolValueDeclaration,
+    getTemplateLiteralParts,
+    getTupleElementFlags,
+    getTypeArguments,
+    getTypeFlags,
+    getTypeOfSymbol,
+    getTypeOfSymbolAtLocation,
+    getTypeSymbol,
+    getUnionOrIntersectionTypes,
+    hasNoDefaultLib,
+    isArrayType,
+    isClassOrInterfaceType,
+    isDeclarationFile,
+    isDefaultLibFile,
+    isExternalModule,
+    isIntersectionType,
+    isNumberLiteralType,
+    isParameter,
+    isPropertyDeclaration,
+    isPropertySignature,
+    isStringLiteralType,
+    isTupleType,
+    isTypeAliasDeclaration,
+    isTypeReferenceNode,
+    isUnionOrIntersectionType,
+    isUnionType,
+    typeToString,
+    wrapTypeWithJsDocNode
+}
+    from '../ts-compat.js';
 import { isTagKey } from './tagKeys.js';
 import { isClassConstructorType, resolveClassIdentity, resolveFunctionIdentity, type ICustomFunctionScope } from './customFns.js';
 import { formatCasing, type CasingFormat } from '../runtime/casing.js';
@@ -20,24 +81,22 @@ export function resolveAmbientBuiltinName( type: ts.Type ): string | undefined
 {
     if( isClassConstructorType( type )){ return undefined }
 
-    const symbol = typeof type.getSymbol === 'function' ? type.getSymbol() : type.symbol;
-    const name = symbol && typeof symbol.getName === 'function'
-        ? symbol.getName()
-        : ( typeof symbol?.name === 'string' ? symbol.name : undefined );
+    const symbol = getTypeSymbol( type );
+    const name = symbol ? getSymbolName( symbol ) : undefined;
 
     if( !name || !AMBIENT_BUILTIN_INSTANCES.has( name )){ return undefined }
 
-    const decls = symbol?.declarations;
+    const decls = getSymbolDeclarations( symbol );
 
-    if( !decls || decls.length === 0 ){ return name }
+    if( decls.length === 0 ){ return name }
 
     const hasAmbientDecl = decls.some( d =>
     {
-        const sf = typeof d.getSourceFile === 'function' ? d.getSourceFile() : undefined;
+        const sf = getSourceFileOfNode( d );
 
-        if( !sf || !sf.isDeclarationFile ){ return false }
+        if( !sf || !isDeclarationFile( sf )){ return false }
 
-        return !ts.isExternalModule( sf ) ||
+        return !isExternalModule( sf ) ||
             sf.fileName.includes( 'undici-types' ) ||
             sf.fileName.includes( '@types/node' );
     });
@@ -127,29 +186,29 @@ export type PeelResult =
 
 export function getPropertyType( parentType: ts.Type, prop: ts.Symbol, checker: ts.TypeChecker ): ts.Type
 {
-    const fromSymbol = ( checker as ts.TypeChecker & { getTypeOfSymbol? : ( s: ts.Symbol ) => ts.Type }).getTypeOfSymbol?.( prop );
+    const fromSymbol = getTypeOfSymbol( checker, prop );
 
-    if( fromSymbol && typeof fromSymbol.getFlags === 'function' && !( fromSymbol.flags & ts.TypeFlags.Any )){ return fromSymbol }
+    if( fromSymbol && !( getTypeFlags( fromSymbol ) & TypeFlags.Any )){ return fromSymbol }
 
-    const declaration = prop.valueDeclaration || prop.declarations?.[0];
+    const declaration = getSymbolValueDeclaration( prop ) || getSymbolDeclarations( prop )[0];
 
     if( declaration && typeof checker.getTypeOfSymbolAtLocation === 'function' )
     {
-        const fromDecl = checker.getTypeOfSymbolAtLocation( prop, declaration );
+        const fromDecl = getTypeOfSymbolAtLocation( checker, prop, declaration );
 
-        if( fromDecl && typeof fromDecl.getFlags === 'function' && !( fromDecl.flags & ts.TypeFlags.Any )){ return fromDecl }
+        if( fromDecl && !( getTypeFlags( fromDecl ) & TypeFlags.Any )){ return fromDecl }
     }
 
     // Mapped / conditional results often have no declaration; re-lookup on the parent can recover Defaults.
     if( typeof checker.getPropertyOfType === 'function' )
     {
-        const parentProp = checker.getPropertyOfType( parentType, prop.getName());
+        const parentProp = getPropertyOfType( checker, parentType, getSymbolName( prop ));
 
         if( parentProp && parentProp !== prop )
         {
-            const fromParent = ( checker as ts.TypeChecker & { getTypeOfSymbol? : ( s: ts.Symbol ) => ts.Type }).getTypeOfSymbol?.( parentProp );
+            const fromParent = getTypeOfSymbol( checker, parentProp );
 
-            if( fromParent && typeof fromParent.getFlags === 'function' && !( fromParent.flags & ts.TypeFlags.Any ))
+            if( fromParent && !( getTypeFlags( fromParent ) & TypeFlags.Any ))
             {
                 return fromParent;
             }
@@ -161,9 +220,9 @@ export function getPropertyType( parentType: ts.Type, prop: ts.Symbol, checker: 
         return ( prop as any ).type;
     }
 
-    if( typeof checker.getAnyType === 'function' ){ return checker.getAnyType() }
+    if( typeof checker.getAnyType === 'function' ){ return getAnyType( checker ) }
 
-    return { getFlags : () => ts.TypeFlags.Any } as any;
+    return { getFlags : () => TypeFlags.Any } as any;
 }
 
 export function safePropAccess( varName: string, propName: string ): string
@@ -182,7 +241,7 @@ export function getTypeProps( type: ts.Type, checker: ts.TypeChecker ): ts.Symbo
     // (e.g. `Message<"…">`), which drops literal values used for fallback messages.
     if( typeof checker.getPropertiesOfType === 'function' )
     {
-        return checker.getPropertiesOfType( type );
+        return getPropertiesOfType( checker, type ) as ts.Symbol[];
     }
 
     if( typeof type.getProperties === 'function' ){ return type.getProperties() }
@@ -192,11 +251,13 @@ export function getTypeProps( type: ts.Type, checker: ts.TypeChecker ): ts.Symbo
 
 export function typeSymbolName( type: ts.Type ): string | undefined
 {
-    const symbol = typeof type.getSymbol === 'function' ? type.getSymbol() : type.symbol || ( type as any ).aliasSymbol;
+    const symbol = getTypeSymbol( type ) || getAliasSymbol( type );
 
-    if( symbol && typeof symbol.getName === 'function' ){ return symbol.getName() }
+    if( !symbol ){ return undefined }
 
-    return typeof symbol?.name === 'string' ? symbol.name : undefined;
+    const name = getSymbolName( symbol );
+
+    return name.length > 0 ? name : undefined;
 }
 
 export function minifyTypeString( str: string ): string
@@ -210,11 +271,29 @@ export function minifyTypeString( str: string ): string
         .replace( /\s+\|\s+/g, '|' );
 }
 
+const syntheticUnionLabels = new WeakMap<object, string>();
+
+export function tagSyntheticUnionLabel( type: ts.Type, label: string ): ts.Type
+{
+    if( type && typeof type === 'object' )
+    {
+        syntheticUnionLabels.set( type, label );
+    }
+
+    return type;
+}
+
 export function unionExpectedLabel( type: ts.Type, checker: ts.TypeChecker ): string
 {
-    const aliasName = type.aliasSymbol && typeof type.aliasSymbol.getName === 'function'
-        ? type.aliasSymbol.getName()
-        : undefined;
+    if( type && typeof type === 'object' )
+    {
+        const override = syntheticUnionLabels.get( type );
+
+        if( override ){ return override }
+    }
+
+    const aliasSym = getAliasSymbol( type );
+    const aliasName = aliasSym ? getSymbolName( aliasSym ) : undefined;
     const name = aliasName || typeSymbolName( type );
 
     if( name && !name.startsWith( '__' ) && /^[A-Za-z_][A-Za-z0-9_]*$/.test( name ))
@@ -224,7 +303,7 @@ export function unionExpectedLabel( type: ts.Type, checker: ts.TypeChecker ): st
 
     try
     {
-        return `Type<${minifyTypeString( checker.typeToString( type ))}>`;
+        return `Type<${minifyTypeString( typeToString( checker, type ))}>`;
     }
     catch
     {
@@ -234,29 +313,29 @@ export function unionExpectedLabel( type: ts.Type, checker: ts.TypeChecker ): st
 
 export function typeHasDefaultTag( type: ts.Type, checker: ts.TypeChecker ): boolean
 {
-    if( typeof type.isUnionOrIntersection === 'function' && type.isUnionOrIntersection())
+    if( isUnionOrIntersectionType( type ))
     {
-        return type.types.some( t => typeHasDefaultTag( t, checker ));
+        return getUnionOrIntersectionTypes( type ).some( t => typeHasDefaultTag( t, checker ));
     }
 
-    return getTypeProps( type, checker ).some( p => p.getName() === '__default' );
+    return getTypeProps( type, checker ).some( p => getSymbolName( p ) === '__default' );
 }
 
 function typeHasPhantomKey( type: ts.Type, checker: ts.TypeChecker, key: string ): boolean
 {
-    if( typeof type.isIntersection === 'function' && type.isIntersection())
+    if( isIntersectionType( type ))
     {
-        return type.types.some( t => typeHasPhantomKey( t, checker, key ));
+        return getUnionOrIntersectionTypes( type ).some( t => typeHasPhantomKey( t, checker, key ));
     }
 
-    if( typeof type.isUnion === 'function' && type.isUnion())
+    if( isUnionType( type ))
     {
-        const nonNullish = type.types.filter( t => !( t.getFlags() & ( ts.TypeFlags.Undefined | ts.TypeFlags.Null )));
+        const nonNullish = getUnionOrIntersectionTypes( type ).filter( t => !( getTypeFlags( t ) & ( TypeFlags.Undefined | TypeFlags.Null )));
 
         return nonNullish.length > 0 && nonNullish.every( t => typeHasPhantomKey( t, checker, key ));
     }
 
-    return getTypeProps( type, checker ).some( p => p.getName() === key );
+    return getTypeProps( type, checker ).some( p => getSymbolName( p ) === key );
 }
 
 export function typeHasReadOnlyTag( type: ts.Type, checker: ts.TypeChecker ): boolean
@@ -276,20 +355,20 @@ export function typeHasSecretTag( type: ts.Type, checker: ts.TypeChecker ): bool
 
 function hasNonPublicModifier( prop: ts.Symbol ): boolean
 {
-    const decl = prop.valueDeclaration || prop.declarations?.[0];
+    const decl = getSymbolValueDeclaration( prop ) || getSymbolDeclarations( prop )[0];
 
-    if( !decl || typeof ts.canHaveModifiers !== 'function' || !ts.canHaveModifiers( decl )){ return false }
+    if( !decl || !canHaveModifiers( decl )){ return false }
 
-    const mods = ts.getModifiers( decl );
+    const mods = getModifiers( decl );
 
     if( !mods ){ return false }
 
-    return mods.some( m => m.kind === ts.SyntaxKind.PrivateKeyword || m.kind === ts.SyntaxKind.ProtectedKeyword );
+    return mods.some( m => m.kind === SyntaxKind.PrivateKeyword || m.kind === SyntaxKind.ProtectedKeyword );
 }
 
 export function isIgnoredPropertySymbol( prop: ts.Symbol, isClassInstance: boolean = false ): boolean
 {
-    const name = prop.getName();
+    const name = getSymbolName( prop );
 
     if( isTagKey( name )){ return true }
 
@@ -297,7 +376,7 @@ export function isIgnoredPropertySymbol( prop: ts.Symbol, isClassInstance: boole
 
     if( isClassInstance )
     {
-        if(( prop.flags & ts.SymbolFlags.Method ) !== 0 ){ return true }
+        if(( getSymbolFlags( prop ) & SymbolFlags.Method ) !== 0 ){ return true }
 
         if( hasNonPublicModifier( prop )){ return true }
     }
@@ -306,17 +385,17 @@ export function isIgnoredPropertySymbol( prop: ts.Symbol, isClassInstance: boole
 }
 
 const UNRESOLVED_TYPE_FLAGS =
-    ts.TypeFlags.TypeParameter |
-    ts.TypeFlags.Conditional |
-    ts.TypeFlags.IndexedAccess |
-    ts.TypeFlags.Index |
-    ts.TypeFlags.Substitution;
+    TypeFlags.TypeParameter |
+    TypeFlags.Conditional |
+    TypeFlags.IndexedAccess |
+    TypeFlags.Index |
+    TypeFlags.Substitution;
 
 export function assertNotTypeParameter( type: ts.Type ): void
 {
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if(( flags & ts.TypeFlags.TypeParameter ) !== 0 )
+    if(( flags & TypeFlags.TypeParameter ) !== 0 )
     {
         const name = typeSymbolName( type ) || 'T';
         throw new Error( `[Webergency] Cannot compile runtime validator for unresolved type parameter '${name}'. Provide a concrete type argument.` );
@@ -324,11 +403,11 @@ export function assertNotTypeParameter( type: ts.Type ): void
 
     if(( flags & UNRESOLVED_TYPE_FLAGS ) !== 0 )
     {
-        const kind = ( flags & ts.TypeFlags.Conditional ) !== 0
+        const kind = ( flags & TypeFlags.Conditional ) !== 0
             ? 'conditional type'
-            : ( flags & ts.TypeFlags.IndexedAccess ) !== 0
+            : ( flags & TypeFlags.IndexedAccess ) !== 0
                 ? 'indexed access type'
-                : ( flags & ts.TypeFlags.Index ) !== 0
+                : ( flags & TypeFlags.Index ) !== 0
                     ? 'index (keyof) type'
                     : 'substitution type';
         throw new Error( `[Webergency] Cannot compile runtime validator for deferred/unresolved ${kind} depending on a type parameter. Provide a concrete type argument.` );
@@ -371,12 +450,12 @@ export function buildWirePropertyMap(
 
 function isBuiltInLibDeclaration( symbol: ts.Symbol | undefined ): boolean
 {
-    const decl = symbol?.valueDeclaration || symbol?.declarations?.[0];
-    const sf = decl?.getSourceFile?.();
+    const decl = getSymbolValueDeclaration( symbol ) || getSymbolDeclarations( symbol )[0];
+    const sf = getSourceFileOfNode( decl );
 
     if( !sf ){ return false }
 
-    return Boolean( sf.hasNoDefaultLib || sf.fileName.includes( 'typescript/lib/' ));
+    return hasNoDefaultLib( sf ) || isDefaultLibFile( sf );
 }
 
 function parseJsDocLiteral( text: string ): unknown
@@ -507,96 +586,89 @@ export function extractSymbolJsDocInfo( symbol: ts.Symbol | undefined, checker: 
         return { metadata, constraints };
     }
 
-    if( typeof symbol.getDocumentationComment === 'function' )
+    try
     {
-        try
-        {
-            const doc = ts.displayPartsToString( symbol.getDocumentationComment( checker )).trim();
+        const doc = getDocumentationComment( symbol, checker ).trim();
 
-            if( doc.length > 0 ){ metadata.description = doc }
-        }
-        catch
-        { /* ignore mock symbols */ }
+        if( doc.length > 0 ){ metadata.description = doc }
+    }
+    catch
+    { /* ignore mock symbols */ }
+
+    let tags: readonly { name : string, text? : string }[];
+
+    try
+    {
+        tags = getJsDocTagsOfSymbol( symbol, checker );
+    }
+    catch
+    {
+        tags = [];
     }
 
-    if( typeof symbol.getJsDocTags === 'function' )
+    for( const tag of tags )
     {
-        let tags: ts.JSDocTagInfo[];
+        const rawText = tag.text ?? '';
+        const text = rawText.trim();
+        const tagName = tag.name;
 
-        try
+        if( tagName === 'title' && text.length > 0 )
         {
-            tags = symbol.getJsDocTags( checker ) || [];
+            metadata.title = text;
         }
-        catch
+        else if(( tagName === 'description' || tagName === 'desc' ) && text.length > 0 )
         {
-            tags = [];
+            if( !metadata.description ){ metadata.description = text }
         }
-
-        for( const tag of tags )
+        else if( tagName === 'deprecated' )
         {
-            const rawText = typeof tag.text === 'string'
-                ? tag.text
-                : ( tag.text ? ts.displayPartsToString( tag.text ) : '' );
-            const text = rawText.trim();
-            const tagName = tag.name;
+            metadata.deprecated = true;
+        }
+        else if(( tagName === 'readonly' || tagName === 'readOnly' ) && text !== 'false' )
+        {
+            metadata.readOnly = true;
+            constraints.push({ type : 'readOnly', value : true });
+        }
+        else if(( tagName === 'writeonly' || tagName === 'writeOnly' ) && text !== 'false' )
+        {
+            metadata.writeOnly = true;
+            constraints.push({ type : 'writeOnly', value : true });
+        }
+        else if( tagName === 'secret' && text !== 'false' )
+        {
+            metadata.secret = true;
+            constraints.push({ type : 'secret', value : true });
+        }
+        else if( tagName === 'example' && text.length > 0 )
+        {
+            if( !metadata.examples ){ metadata.examples = [] }
 
-            if( tagName === 'title' && text.length > 0 )
-            {
-                metadata.title = text;
-            }
-            else if(( tagName === 'description' || tagName === 'desc' ) && text.length > 0 )
-            {
-                if( !metadata.description ){ metadata.description = text }
-            }
-            else if( tagName === 'deprecated' )
-            {
-                metadata.deprecated = true;
-            }
-            else if(( tagName === 'readonly' || tagName === 'readOnly' ) && text !== 'false' )
-            {
-                metadata.readOnly = true;
-                constraints.push({ type : 'readOnly', value : true });
-            }
-            else if(( tagName === 'writeonly' || tagName === 'writeOnly' ) && text !== 'false' )
-            {
-                metadata.writeOnly = true;
-                constraints.push({ type : 'writeOnly', value : true });
-            }
-            else if( tagName === 'secret' && text !== 'false' )
-            {
-                metadata.secret = true;
-                constraints.push({ type : 'secret', value : true });
-            }
-            else if( tagName === 'example' && text.length > 0 )
-            {
-                if( !metadata.examples ){ metadata.examples = [] }
-
-                metadata.examples.push( parseJsDocLiteral( text ));
-            }
-            else if( tagName === 'default' && text.length > 0 && text !== 'undefined' )
-            {
-                const parsed = parseJsDocLiteral( text );
-                metadata.default = parsed;
-                metadata.hasDefault = true;
-                constraints.push({ type : 'default', value : parsed });
-            }
-            else if(
-                tagName === 'minimum' ||
+            metadata.examples.push( parseJsDocLiteral( text ));
+        }
+        else if( tagName === 'default' && text.length > 0 && text !== 'undefined' )
+        {
+            const parsed = parseJsDocLiteral( text );
+            metadata.default = parsed;
+            metadata.hasDefault = true;
+            constraints.push({ type : 'default', value : parsed });
+        }
+        else if(
+            tagName === 'minimum' ||
                 tagName === 'maximum' ||
                 tagName === 'exclusiveMinimum' ||
                 tagName === 'exclusiveMaximum' ||
                 tagName === 'multipleOf'
-            )
-            {
-                const n = Number( text );
+        )
+        {
+            const n = Number( text );
 
-                if( text.length > 0 && Number.isFinite( n ) && ( tagName !== 'multipleOf' || n > 0 ))
-                {
-                    constraints.push({ type : tagName, value : n });
-                }
+            if( text.length > 0 && Number.isFinite( n ) && ( tagName !== 'multipleOf' || n > 0 ))
+            {
+                constraints.push({ type : tagName, value : n });
             }
-            else if(
-                tagName === 'minLength' ||
+        }
+        else if(
+            tagName === 'minLength' ||
                 tagName === 'maxLength' ||
                 tagName === 'minItems' ||
                 tagName === 'maxItems' ||
@@ -604,63 +676,62 @@ export function extractSymbolJsDocInfo( symbol: ts.Symbol | undefined, checker: 
                 tagName === 'maxProperties' ||
                 tagName === 'minContains' ||
                 tagName === 'maxContains'
-            )
-            {
-                const n = Number( text );
+        )
+        {
+            const n = Number( text );
 
-                if( text.length > 0 && Number.isInteger( n ) && n >= 0 )
-                {
-                    constraints.push({ type : tagName, value : n });
-                }
-            }
-            else if( tagName === 'pattern' && text.length > 0 )
+            if( text.length > 0 && Number.isInteger( n ) && n >= 0 )
             {
-                constraints.push({ type : 'pattern', value : text });
+                constraints.push({ type : tagName, value : n });
             }
-            else if( tagName === 'format' && text.length > 0 )
-            {
-                constraints.push({ type : 'format', value : text });
-            }
-            else if( tagName === 'uniqueItems' && text !== 'false' )
-            {
-                constraints.push({ type : 'uniqueItems', value : true });
-            }
-            else if( tagName === 'integer' && text !== 'false' )
-            {
-                constraints.push({ type : 'integer', value : true });
-            }
-            else if(( tagName === 'safeInteger' || tagName === 'safeinteger' ) && text !== 'false' )
-            {
-                constraints.push({ type : 'safeInteger', value : true });
-            }
-            else if( tagName === 'positive' && text !== 'false' )
-            {
-                constraints.push({ type : 'positive', value : true });
-            }
-            else if(( tagName === 'nonNegative' || tagName === 'nonnegative' ) && text !== 'false' )
-            {
-                constraints.push({ type : 'nonNegative', value : true });
-            }
-            else if( tagName === 'negative' && text !== 'false' )
-            {
-                constraints.push({ type : 'negative', value : true });
-            }
-            else if( tagName === 'finite' && text !== 'false' )
-            {
-                constraints.push({ type : 'finite', value : true });
-            }
-            else if(( tagName === 'minDate' || tagName === 'mindate' ) && text.length > 0 )
-            {
-                constraints.push({ type : 'minDate', value : unquoteJsDocString( text ) });
-            }
-            else if(( tagName === 'maxDate' || tagName === 'maxdate' ) && text.length > 0 )
-            {
-                constraints.push({ type : 'maxDate', value : unquoteJsDocString( text ) });
-            }
-            else if( tagName === 'split' && text !== 'false' )
-            {
-                constraints.push({ type : 'transform_split', value : text.length === 0 ? ',' : unquoteJsDocString( text ) });
-            }
+        }
+        else if( tagName === 'pattern' && text.length > 0 )
+        {
+            constraints.push({ type : 'pattern', value : text });
+        }
+        else if( tagName === 'format' && text.length > 0 )
+        {
+            constraints.push({ type : 'format', value : text });
+        }
+        else if( tagName === 'uniqueItems' && text !== 'false' )
+        {
+            constraints.push({ type : 'uniqueItems', value : true });
+        }
+        else if( tagName === 'integer' && text !== 'false' )
+        {
+            constraints.push({ type : 'integer', value : true });
+        }
+        else if(( tagName === 'safeInteger' || tagName === 'safeinteger' ) && text !== 'false' )
+        {
+            constraints.push({ type : 'safeInteger', value : true });
+        }
+        else if( tagName === 'positive' && text !== 'false' )
+        {
+            constraints.push({ type : 'positive', value : true });
+        }
+        else if(( tagName === 'nonNegative' || tagName === 'nonnegative' ) && text !== 'false' )
+        {
+            constraints.push({ type : 'nonNegative', value : true });
+        }
+        else if( tagName === 'negative' && text !== 'false' )
+        {
+            constraints.push({ type : 'negative', value : true });
+        }
+        else if( tagName === 'finite' && text !== 'false' )
+        {
+            constraints.push({ type : 'finite', value : true });
+        }
+        else if(( tagName === 'minDate' || tagName === 'mindate' ) && text.length > 0 )
+        {
+            constraints.push({ type : 'minDate', value : unquoteJsDocString( text ) });
+        }
+        else if(( tagName === 'maxDate' || tagName === 'maxdate' ) && text.length > 0 )
+        {
+            constraints.push({ type : 'maxDate', value : unquoteJsDocString( text ) });
+        }
+        else if( tagName === 'split' && text !== 'false' )
+        {
+            constraints.push({ type : 'transform_split', value : text.length === 0 ? ',' : unquoteJsDocString( text ) });
         }
     }
 
@@ -673,7 +744,7 @@ function resolveReferencedAliasJsDoc(
     seen     : Set<ts.Symbol> = new Set()
 ): JsDocExtraction | undefined
 {
-    if( !typeNode || !ts.isTypeReferenceNode( typeNode ) || typeof checker.getSymbolAtLocation !== 'function' )
+    if( !typeNode || !isTypeReferenceNode( typeNode ) || typeof checker.getSymbolAtLocation !== 'function' )
     {
         return undefined;
     }
@@ -682,11 +753,11 @@ function resolveReferencedAliasJsDoc(
 
     try
     {
-        sym = checker.getSymbolAtLocation( typeNode.typeName );
+        sym = getSymbolAtLocation( checker, typeNode.typeName );
 
-        if( sym && ( sym.flags & ts.SymbolFlags.Alias ) && typeof checker.getAliasedSymbol === 'function' )
+        if( sym && ( getSymbolFlags( sym ) & SymbolFlags.Alias ) && typeof checker.getAliasedSymbol === 'function' )
         {
-            sym = checker.getAliasedSymbol( sym );
+            sym = getAliasedSymbol( checker, sym );
         }
     }
     catch
@@ -698,9 +769,9 @@ function resolveReferencedAliasJsDoc(
 
     seen.add( sym );
     const own = extractSymbolJsDocInfo( sym, checker );
-    const decl = sym.declarations?.[0];
+    const decl = getSymbolDeclarations( sym )[0];
 
-    if( decl && ts.isTypeAliasDeclaration( decl ))
+    if( decl && isTypeAliasDeclaration( decl ))
     {
         const inner = resolveReferencedAliasJsDoc( decl.type, checker, seen );
 
@@ -713,8 +784,8 @@ function resolveReferencedAliasJsDoc(
 export function extractPropertyJsDocInfo( prop: ts.Symbol, checker: ts.TypeChecker ): JsDocExtraction
 {
     const own = extractSymbolJsDocInfo( prop, checker );
-    const decl = prop.valueDeclaration || prop.declarations?.[0];
-    const typeNode = decl && ( ts.isPropertySignature( decl ) || ts.isPropertyDeclaration( decl ) || ts.isParameter( decl ))
+    const decl = getSymbolValueDeclaration( prop ) || getSymbolDeclarations( prop )[0];
+    const typeNode = decl && ( isPropertySignature( decl ) || isPropertyDeclaration( decl ) || isParameter( decl ))
         ? decl.type
         : undefined;
     const refInfo = resolveReferencedAliasJsDoc( typeNode, checker );
@@ -726,7 +797,7 @@ export function extractPropertyJsDocInfo( prop: ts.Symbol, checker: ts.TypeCheck
 
 export function extractTypeJsDocInfo( type: ts.Type, checker: ts.TypeChecker ): JsDocExtraction
 {
-    const attachedNode = ( type as any ).__jsdocTypeNode as ts.TypeNode | undefined;
+    const attachedNode = getJsDocTypeNode( type ) as ts.TypeNode | undefined;
 
     if( attachedNode )
     {
@@ -735,9 +806,9 @@ export function extractTypeJsDocInfo( type: ts.Type, checker: ts.TypeChecker ): 
         if( fromNode ){ return fromNode }
     }
 
-    const aliasSym = type.aliasSymbol;
-    const typeSym = typeof type.getSymbol === 'function' ? type.getSymbol() : type.symbol;
-    const symName = typeSym && typeof typeSym.getName === 'function' ? typeSym.getName() : typeSym?.name;
+    const aliasSym = getAliasSymbol( type );
+    const typeSym = getTypeSymbol( type );
+    const symName = typeSym ? getSymbolName( typeSym ) : undefined;
     const validTypeSym = typeSym && symName !== '__type' && symName !== '__object' ? typeSym : undefined;
 
     if( aliasSym && validTypeSym && aliasSym !== validTypeSym )
@@ -761,7 +832,7 @@ export function wrapTypeNodeWithJsDoc( typeNode: ts.TypeNode, type: ts.Type, che
     }
 
     // Only wrap when TypeScript erased `aliasSymbol` (e.g. `type Short = string`).
-    if( type.aliasSymbol )
+    if( getAliasSymbol( type ))
     {
         const existing = extractTypeJsDocInfo( type, checker );
 
@@ -771,12 +842,7 @@ export function wrapTypeNodeWithJsDoc( typeNode: ts.TypeNode, type: ts.Type, che
         }
     }
 
-    const proto = typeof type === 'object' && type !== null ? Object.getPrototypeOf( type ) : Object.prototype;
-
-    return Object.assign( Object.create( proto ), type, {
-        id              : undefined,
-        __jsdocTypeNode : typeNode
-    });
+    return wrapTypeWithJsDocNode( type, typeNode ) as ts.Type;
 }
 
 export function mapStructuralProps( type: ts.Type, checker: ts.TypeChecker ): MergedPropInfo[]
@@ -794,10 +860,10 @@ export function mapStructuralProps( type: ts.Type, checker: ts.TypeChecker ): Me
             const isWriteOnly = typeHasWriteOnlyTag( propType, checker ) || Boolean( jsdoc.metadata.writeOnly );
 
             return {
-                name             : prop.getName(),
+                name             : getSymbolName( prop ),
                 symbol           : prop,
                 type             : propType,
-                isOptional       : Boolean( prop.flags & ts.SymbolFlags.Optional ),
+                isOptional       : Boolean( getSymbolFlags( prop ) & SymbolFlags.Optional ),
                 hasDefault       : typeHasDefaultTag( propType, checker ) || Boolean( jsdoc.metadata.hasDefault ),
                 isReadOnly,
                 isWriteOnly,
@@ -810,39 +876,40 @@ export function mapStructuralProps( type: ts.Type, checker: ts.TypeChecker ): Me
 
 export function isNativeEnumType( type: ts.Type ): boolean
 {
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if( flags & ts.TypeFlags.Enum ){ return true }
+    if( flags & TypeFlags.Enum ){ return true }
 
-    const symbol = typeof type.getSymbol === 'function' ? type.getSymbol() : type.symbol;
+    const symbol = getTypeSymbol( type );
 
     if( !symbol ){ return false }
 
-    return ( symbol.flags & ( ts.SymbolFlags.RegularEnum | ts.SymbolFlags.ConstEnum )) !== 0;
+    return ( getSymbolFlags( symbol ) & ( SymbolFlags.RegularEnum | SymbolFlags.ConstEnum )) !== 0;
 }
 
 export function enumMemberTypes( type: ts.Type, checker: ts.TypeChecker ): ts.Type[]
 {
-    const symbol = typeof type.getSymbol === 'function' ? type.getSymbol() : type.symbol;
+    const symbol = getTypeSymbol( type );
     const members: ts.Type[] = [];
+    const exports = getSymbolExports( symbol );
 
-    if( symbol?.exports )
+    if( exports )
     {
-        symbol.exports.forEach( member =>
+        exports.forEach( member =>
         {
-            if( !( member.flags & ts.SymbolFlags.EnumMember )){ return }
+            if( !( getSymbolFlags( member ) & SymbolFlags.EnumMember )){ return }
 
-            const declaration = member.valueDeclaration || member.declarations?.[0];
+            const declaration = getSymbolValueDeclaration( member ) || getSymbolDeclarations( member )[0];
 
             if( !declaration ){ return }
 
-            members.push( checker.getTypeOfSymbolAtLocation( member, declaration ));
+            members.push( getTypeOfSymbolAtLocation( checker, member, declaration ));
         });
     }
 
-    if( members.length === 0 && typeof type.isUnion === 'function' && type.isUnion())
+    if( members.length === 0 && isUnionType( type ))
     {
-        return type.types.slice();
+        return [ ...getUnionOrIntersectionTypes( type ) ];
     }
 
     return members;
@@ -852,7 +919,7 @@ export function isConstraintOnlyType( type: ts.Type, checker: ts.TypeChecker ): 
 {
     const props = getTypeProps( type, checker );
 
-    return props.length > 0 && props.every( p => isTagKey( p.getName()));
+    return props.length > 0 && props.every( p => isTagKey( getSymbolName( p )));
 }
 
 const UNIQUE_SYMBOL_PROP_RE = /^__@.+@\d+$/;
@@ -880,15 +947,15 @@ function isBrandPropertyName( name: string ): boolean
 /** Phantom brand object arms — e.g. `{ __brand: 'X' }`, `{ _brand: 'X' }`, `{ __tag: 'X' }`, or `unique symbol` brands (`type-fest`, Effect). */
 export function isBrandOnlyType( type: ts.Type, checker: ts.TypeChecker ): boolean
 {
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if(( flags & ts.TypeFlags.Object ) === 0 ){ return false }
+    if(( flags & TypeFlags.Object ) === 0 ){ return false }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( type )){ return false }
+    if( typeof checker.isArrayType === 'function' && isArrayType( checker, type )){ return false }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( type )){ return false }
+    if( typeof checker.isTupleType === 'function' && isTupleType( checker, type )){ return false }
 
-    if( typeof type.getCallSignatures === 'function' && type.getCallSignatures().length > 0 ){ return false }
+    if( getCallSignatures( type ).length > 0 ){ return false }
 
     if( isClassConstructorType( type ) || resolveClassIdentity( type ) !== undefined ){ return false }
 
@@ -902,24 +969,24 @@ export function isBrandOnlyType( type: ts.Type, checker: ts.TypeChecker ): boole
 
     return props.every( p =>
     {
-        if(( p.flags & ts.SymbolFlags.Method ) !== 0 ){ return false }
+        if(( getSymbolFlags( p ) & SymbolFlags.Method ) !== 0 ){ return false }
 
-        return isBrandPropertyName( p.getName());
+        return isBrandPropertyName( getSymbolName( p ));
     });
 }
 
 export function isDiscriminableObject( type: ts.Type, checker: ts.TypeChecker ): boolean
 {
-    if( typeof type.isIntersection === 'function' && type.isIntersection())
+    if( isIntersectionType( type ))
     {
-        return tryMergeObjectTypes( type.types, checker, type ) !== undefined;
+        return tryMergeObjectTypes( getUnionOrIntersectionTypes( type ), checker, type ) !== undefined;
     }
 
-    if( !( type.getFlags() & ts.TypeFlags.Object )){ return false }
+    if( !( getTypeFlags( type ) & TypeFlags.Object )){ return false }
 
-    if( checker.isArrayType( type ) || checker.isTupleType( type )){ return false }
+    if( isArrayType( checker, type ) || isTupleType( checker, type )){ return false }
 
-    if( typeof type.getCallSignatures === 'function' && type.getCallSignatures().length > 0 ){ return false }
+    if( getCallSignatures( type ).length > 0 ){ return false }
 
     if( isClassConstructorType( type ) || resolveClassIdentity( type ) !== undefined ){ return false }
 
@@ -936,24 +1003,14 @@ export function isDiscriminableObject( type: ts.Type, checker: ts.TypeChecker ):
  */
 export function getBooleanLiteralValue( type: ts.Type, checker?: ts.TypeChecker ): boolean | undefined
 {
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
-
-    if(( flags & ts.TypeFlags.BooleanLiteral ) !== 0 )
+    try
     {
-        if( checker && typeof checker.typeToString === 'function' )
-        {
-            try
-            {
-                const text = checker.typeToString( type );
+        const val = compatGetBooleanLiteralValue( type, checker );
 
-                if( text === 'true' ){ return true }
-
-                if( text === 'false' ){ return false }
-            }
-            catch
-            { /* partial mock type */ }
-        }
+        if( val !== undefined ){ return val }
     }
+    catch
+    { /* partial mock type */ }
 
     const intrinsic = ( type as { intrinsicName? : string }).intrinsicName;
 
@@ -966,9 +1023,9 @@ export function getBooleanLiteralValue( type: ts.Type, checker?: ts.TypeChecker 
 
 export function singleLiteralValue( type: ts.Type, checker?: ts.TypeChecker ): string | number | boolean | undefined
 {
-    if( typeof type.isStringLiteral === 'function' && type.isStringLiteral()){ return type.value }
+    if( isStringLiteralType( type )){ return ( type as any ).value }
 
-    if( typeof type.isNumberLiteral === 'function' && type.isNumberLiteral()){ return type.value }
+    if( isNumberLiteralType( type )){ return ( type as any ).value }
 
     return getBooleanLiteralValue( type, checker );
 }
@@ -979,18 +1036,20 @@ function extractDiscriminantLiterals( type: ts.Type, checker?: ts.TypeChecker ):
 
     if( single !== undefined ){ return [single] }
 
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if( flags & ts.TypeFlags.Boolean )
+    if( flags & TypeFlags.Boolean )
     {
         return [ true, false ];
     }
 
-    if( typeof type.isUnion === 'function' && type.isUnion() && type.types.length > 0 )
+    const arms = isUnionType( type ) ? getUnionOrIntersectionTypes( type ) : [];
+
+    if( arms.length > 0 )
     {
         const values: ( string | number | boolean )[] = [];
 
-        for( const arm of type.types )
+        for( const arm of arms )
         {
             const val = singleLiteralValue( arm, checker );
 
@@ -1015,15 +1074,15 @@ export function tryTaggedUnionTypes( members: readonly ts.Type[], checker: ts.Ty
 
     for( const member of members )
     {
-        const mFlags = typeof member.getFlags === 'function' ? member.getFlags() : 0;
+        const mFlags = getTypeFlags( member );
 
-        if(( mFlags & ts.TypeFlags.Null ) !== 0 )
+        if(( mFlags & TypeFlags.Null ) !== 0 )
         {
             hasNull = true;
             continue;
         }
 
-        if(( mFlags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void )) !== 0 )
+        if(( mFlags & ( TypeFlags.Undefined | TypeFlags.Void )) !== 0 )
         {
             hasUndefined = true;
             continue;
@@ -1046,11 +1105,11 @@ export function tryTaggedUnionTypes( members: readonly ts.Type[], checker: ts.Ty
         {
             if( isIgnoredPropertySymbol( prop )){ continue }
 
-            if(( prop.flags & ts.SymbolFlags.Optional ) !== 0 ){ continue }
+            if(( getSymbolFlags( prop ) & SymbolFlags.Optional ) !== 0 ){ continue }
 
             const values = extractDiscriminantLiterals( getPropertyType( member, prop, checker ), checker );
 
-            if( values !== undefined ){ literals.set( prop.getName(), values ) }
+            if( values !== undefined ){ literals.set( getSymbolName( prop ), values ) }
         }
 
         if( literals.size === 0 ){ return undefined }
@@ -1107,27 +1166,25 @@ export function stringIndexType( type: ts.Type, checker: ts.TypeChecker ): ts.Ty
 {
     if( typeof checker.getIndexInfoOfType !== 'function' ){ return undefined }
 
-    return checker.getIndexInfoOfType( type, ts.IndexKind.String )?.type;
+    return getIndexInfoOfType( checker, type, IndexKind.String )?.valueType;
 }
 
 export function numberIndexType( type: ts.Type, checker: ts.TypeChecker ): ts.Type | undefined
 {
     if( typeof checker.getIndexInfoOfType !== 'function' ){ return undefined }
 
-    return checker.getIndexInfoOfType( type, ts.IndexKind.Number )?.type;
+    return getIndexInfoOfType( checker, type, IndexKind.Number )?.valueType;
 }
 
 export function getTemplateIndexInfos( type: ts.Type, checker: ts.TypeChecker ): TemplateIndexInfo[]
 {
-    if( typeof ( checker as any ).getIndexInfosOfType !== 'function' ){ return [] }
-
-    const infos: ts.IndexInfo[] = ( checker as any ).getIndexInfosOfType( type ) || [];
+    const infos = getIndexInfosOfType( checker, type );
     const result: TemplateIndexInfo[] = [];
-    const typeFlags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const typeFlags = getTypeFlags( type );
     const symName = typeSymbolName( type );
-    const allowNumIndex = ( typeFlags & ts.TypeFlags.Object ) !== 0 &&
-        !( typeof checker.isArrayType === 'function' && checker.isArrayType( type )) &&
-        !( typeof checker.isTupleType === 'function' && checker.isTupleType( type )) &&
+    const allowNumIndex = ( typeFlags & TypeFlags.Object ) !== 0 &&
+        !( typeof checker.isArrayType === 'function' && isArrayType( checker, type )) &&
+        !( typeof checker.isTupleType === 'function' && isTupleType( checker, type )) &&
         symName !== 'String' &&
         ( symName === undefined || !BUFFER_LIKE.has( symName ));
 
@@ -1135,22 +1192,22 @@ export function getTemplateIndexInfos( type: ts.Type, checker: ts.TypeChecker ):
     {
         if( !info.keyType ){ continue }
 
-        const keyFlags = typeof info.keyType.getFlags === 'function' ? info.keyType.getFlags() : info.keyType.flags;
+        const keyFlags = getTypeFlags( info.keyType );
 
-        if( keyFlags & ts.TypeFlags.TemplateLiteral )
+        if( keyFlags & TypeFlags.TemplateLiteral )
         {
             result.push({
                 pattern   : buildTemplateLiteralRegex( info.keyType as ts.TemplateLiteralType, false, checker ),
                 keyType   : info.keyType,
-                valueType : info.type
+                valueType : info.valueType
             });
         }
-        else if( allowNumIndex && ( keyFlags & ts.TypeFlags.Number ))
+        else if( allowNumIndex && ( keyFlags & TypeFlags.Number ))
         {
             result.push({
                 pattern   : '^(?:0|[1-9][0-9]*)$',
                 keyType   : info.keyType,
-                valueType : info.type
+                valueType : info.valueType
             });
         }
     }
@@ -1166,16 +1223,16 @@ function isMergeableObjectType( t: ts.Type, checker: ts.TypeChecker ): boolean
 
     if( resolveAmbientBuiltinName( t ) !== undefined ){ return false }
 
-    const flags = typeof t.getFlags === 'function' ? t.getFlags() : 0;
-    const isObj = (( flags & ts.TypeFlags.Object ) !== 0 ) || ( typeof ( t as any ).isClassOrInterface === 'function' && ( t as any ).isClassOrInterface());
+    const flags = getTypeFlags( t );
+    const isObj = (( flags & TypeFlags.Object ) !== 0 ) || isClassOrInterfaceType( t );
 
     if( !isObj ){ return false }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( t )){ return false }
+    if( typeof checker.isArrayType === 'function' && isArrayType( checker, t )){ return false }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( t )){ return false }
+    if( typeof checker.isTupleType === 'function' && isTupleType( checker, t )){ return false }
 
-    if( typeof t.getCallSignatures === 'function' && t.getCallSignatures().length > 0 )
+    if( getCallSignatures( t ).length > 0 )
     {
         return false;
     }
@@ -1244,10 +1301,10 @@ export function tryMergeObjectTypes(
         {
             if( isIgnoredPropertySymbol( prop )){ continue }
 
-            const name = prop.getName();
+            const name = getSymbolName( prop );
             const propType = getPropertyType( t, prop, checker );
             const jsdoc = extractPropertyJsDocInfo( prop, checker );
-            const curOptional = ( prop.getFlags() & ts.SymbolFlags.Optional ) !== 0;
+            const curOptional = ( getSymbolFlags( prop ) & SymbolFlags.Optional ) !== 0;
             const curHasDefault = typeHasDefaultTag( propType, checker ) || Boolean( jsdoc.metadata.hasDefault );
             const curReadOnly = typeHasReadOnlyTag( propType, checker ) || Boolean( jsdoc.metadata.readOnly );
             const curWriteOnly = typeHasWriteOnlyTag( propType, checker ) || Boolean( jsdoc.metadata.writeOnly );
@@ -1264,7 +1321,7 @@ export function tryMergeObjectTypes(
                 }
                 else if( intersectionType && typeof checker.getPropertyOfType === 'function' )
                 {
-                    const interProp = checker.getPropertyOfType( intersectionType, name );
+                    const interProp = getPropertyOfType( checker, intersectionType, name );
                     mergedType = interProp
                         ? getPropertyType( intersectionType, interProp, checker )
                         : synthesizeIntersection( prev.type, [ prev.type, propType ]);
@@ -1317,7 +1374,7 @@ export function tryMergeObjectTypes(
 
 export function stripUndefinedFromType( type: ts.Type | undefined ): ts.Type
 {
-    if( !type ){ return { getFlags : () => ts.TypeFlags.Any } as any }
+    if( !type ){ return { getFlags : () => TypeFlags.Any } as any }
 
     return stripUndefinedFromUnion( type );
 }
@@ -1326,40 +1383,26 @@ const strippedUnionCache = new WeakMap<ts.Type, ts.Type>();
 
 export function stripUndefinedFromUnion( type: ts.Type ): ts.Type
 {
-    if( typeof type.isUnion !== 'function' || !type.isUnion()){ return type }
+    if( !isUnionType( type )){ return type }
 
     const cached = strippedUnionCache.get( type );
 
     if( cached ){ return cached }
 
-    const nonUndefined = type.types.filter( t => !( t.getFlags() & ts.TypeFlags.Undefined ));
+    const allTypes = getUnionOrIntersectionTypes( type );
+    const nonUndefined = allTypes.filter( t => !( getTypeFlags( t ) & TypeFlags.Undefined ));
 
-    if( nonUndefined.length === 0 || nonUndefined.length === type.types.length ){ return type }
+    if( nonUndefined.length === 0 || nonUndefined.length === allTypes.length ){ return type }
 
     if( nonUndefined.length === 1 ){ return nonUndefined[0] }
 
-    const proto = typeof type === 'object' && type !== null ? Object.getPrototypeOf( type ) : Object.prototype;
-    let stripped: ts.Type;
-
-    if(
-        nonUndefined.length === 2 &&
-        nonUndefined.every( t => ( t.getFlags() & ts.TypeFlags.BooleanLiteral ) !== 0 )
-    )
-    {
-        stripped = Object.assign( Object.create( proto ), type, {
-            id       : undefined,
-            flags    : ts.TypeFlags.Boolean | ts.TypeFlags.Union,
-            getFlags : () => ts.TypeFlags.Boolean | ts.TypeFlags.Union,
-            types    : nonUndefined
-        });
-    }
-    else
-    {
-        stripped = Object.assign( Object.create( proto ), type, {
-            id    : undefined,
-            types : nonUndefined
-        });
-    }
+    const isBoolUnion = nonUndefined.length === 2 &&
+        nonUndefined.every( t => ( getTypeFlags( t ) & TypeFlags.BooleanLiteral ) !== 0 );
+    const stripped = createSyntheticUnionType(
+        nonUndefined,
+        undefined,
+        isBoolUnion ? { flags : TypeFlags.Boolean } : undefined
+    );
 
     strippedUnionCache.set( type, stripped );
 
@@ -1369,19 +1412,20 @@ export function stripUndefinedFromUnion( type: ts.Type ): ts.Type
 export function getTagPropertyValue( type: ts.Type, checker?: ts.TypeChecker ): any
 {
     const actual = stripUndefinedFromType( type );
+    const actualFlags = getTypeFlags( actual );
     let val = ( actual as any ).value;
 
-    if(( actual.getFlags() & ts.TypeFlags.BigIntLiteral ) && val && typeof val === 'object' && typeof val.base10Value === 'string' )
+    if( actualFlags & TypeFlags.BigIntLiteral )
     {
-        val = BigInt( `${val.negative ? '-' : ''}${val.base10Value}` );
+        val = getBigIntLiteralValue( actual );
     }
 
-    if( val === undefined && ( actual.getFlags() & ts.TypeFlags.BooleanLiteral ))
+    if( val === undefined && ( actualFlags & TypeFlags.BooleanLiteral ))
     {
         val = getBooleanLiteralValue( actual, checker ) === true;
     }
 
-    if( val === undefined && ( actual.getFlags() & ts.TypeFlags.Null ))
+    if( val === undefined && ( actualFlags & TypeFlags.Null ))
     {
         val = null;
     }
@@ -1391,13 +1435,13 @@ export function getTagPropertyValue( type: ts.Type, checker?: ts.TypeChecker ): 
 
 export function getStringLiteralValue( type: ts.Type ): string | undefined
 {
-    if( typeof type.isStringLiteral === 'function' && type.isStringLiteral()){ return type.value }
+    if( isStringLiteralType( type )){ return ( type as any ).value }
 
-    if( typeof type.isUnion === 'function' && type.isUnion())
+    if( isUnionType( type ))
     {
-        const literalType = type.types.find( t => t.isStringLiteral());
+        const literalType = getUnionOrIntersectionTypes( type ).find( t => isStringLiteralType( t ));
 
-        if( literalType && literalType.isStringLiteral()){ return literalType.value }
+        if( literalType && isStringLiteralType( literalType )){ return ( literalType as any ).value }
     }
 
     return undefined;
@@ -1413,29 +1457,23 @@ export function collectConstraintsFromProps(
 
     for( const prop of props )
     {
-        const pName = prop.getName();
+        const pName = getSymbolName( prop );
 
         if( !isTagKey( pName )){ continue }
 
         // Per-constraint siblings are `__minLength_message`, etc. — not the fallback `__message` tag.
         if( pName.endsWith( '_message' ) && pName !== '__message' ){ continue }
 
-        const declaration = prop.valueDeclaration || prop.declarations?.[0];
-        const pType = ( checker as any ).getTypeOfSymbol
-            ? ( checker as any ).getTypeOfSymbol( prop )
-            : ( declaration ? checker.getTypeOfSymbolAtLocation( prop, declaration ) : ( prop as any ).type );
+        const pType = getTypeOfSymbol( checker, prop ) ?? ( prop as any ).type;
         const actualType = stripUndefinedFromType( pType );
         const val = getTagPropertyValue( pType, checker );
 
-        const msgProp = props.find(( p ) => p.getName() === `${pName}_message` );
+        const msgProp = props.find(( p ) => getSymbolName( p ) === `${pName}_message` );
         let constraintMsg: string | undefined;
 
         if( msgProp )
         {
-            const msgDecl = msgProp.valueDeclaration || msgProp.declarations?.[0];
-            const msgType = ( checker as any ).getTypeOfSymbol
-                ? ( checker as any ).getTypeOfSymbol( msgProp )
-                : ( msgDecl ? checker.getTypeOfSymbolAtLocation( msgProp, msgDecl ) : undefined );
+            const msgType = getTypeOfSymbol( checker, msgProp );
             constraintMsg = msgType ? getStringLiteralValue( msgType ) : undefined;
         }
 
@@ -1534,15 +1572,15 @@ export function collectConstraintsFromProps(
         {
             let reqVal: string | string[];
 
-            if( actualType.isStringLiteral()){ reqVal = actualType.value }
+            if( isStringLiteralType( actualType )){ reqVal = ( actualType as any ).value }
             else
             {
-                const typeArgs = ( actualType as ts.TypeReference ).typeArguments || [];
+                const typeArgs = getTypeArguments( checker, actualType );
                 const items: string[] = [];
 
                 for( const arg of typeArgs )
                 {
-                    if( arg.isStringLiteral()){ items.push( arg.value ) }
+                    if( isStringLiteralType( arg )){ items.push(( arg as any ).value ) }
                 }
 
                 reqVal = items;
@@ -1592,23 +1630,16 @@ export function collectTagBagNames( type: ts.Type, checker: ts.TypeChecker ): st
     {
         const actual = stripUndefinedFromType( t );
 
-        if( typeof actual.isIntersection === 'function' && actual.isIntersection())
+        if( isIntersectionType( actual ) || isUnionType( actual ))
         {
-            for( const arm of actual.types ){ visit( arm ) }
-
-            return;
-        }
-
-        if( typeof actual.isUnion === 'function' && actual.isUnion())
-        {
-            for( const arm of actual.types ){ visit( arm ) }
+            for( const arm of getUnionOrIntersectionTypes( actual )){ visit( arm ) }
 
             return;
         }
 
         for( const prop of getTypeProps( actual, checker ))
         {
-            const name = prop.getName();
+            const name = getSymbolName( prop );
 
             if( !isTagKey( name )){ names.add( name ) }
         }
@@ -1656,20 +1687,9 @@ export function mergeTagConstraints( constraints: ParsedConstraint[]): ParsedCon
     return rest;
 }
 
-function synthesizeIntersection( original: ts.Type, types: ts.Type[]): ts.Type
+function synthesizeIntersection( _original: ts.Type, types: ts.Type[]): ts.Type
 {
-    const proto = typeof original === 'object' && original !== null ? Object.getPrototypeOf( original ) : Object.prototype;
-
-    return Object.assign( Object.create( proto ), original,
-        {
-            id                    : undefined,
-            types,
-            flags                 : ts.TypeFlags.Intersection,
-            getFlags              : () => ts.TypeFlags.Intersection,
-            isIntersection        : () => true,
-            isUnion               : () => false,
-            isUnionOrIntersection : () => true
-        });
+    return createSyntheticIntersectionType( types ) as ts.Type;
 }
 
 function resolveBaseCandidates( original: ts.Type, candidates: ts.Type[], checker: ts.TypeChecker ): ts.Type
@@ -1696,9 +1716,9 @@ export function peelTaggedIntersection(
     scope   : ICustomFunctionScope = VERBATIM_CUSTOM_SCOPE
 ): PeelResult | undefined
 {
-    if( !( typeof type.isIntersection === 'function' && type.isIntersection())){ return undefined }
+    if( !isIntersectionType( type )){ return undefined }
 
-    const arms = type.types;
+    const arms = getUnionOrIntersectionTypes( type );
     const constraints: ParsedConstraint[] = [];
     const baseCandidates: ts.Type[] = [];
 
@@ -1711,7 +1731,7 @@ export function peelTaggedIntersection(
         if( isConstraintOnlyType( sub, checker ) || isBrandOnlyType( sub, checker )){ continue }
 
         // Drop tag props conceptually — if arm has only tags we already skipped; mixed arms keep as base
-        const dataProps = props.filter( p => !isTagKey( p.getName()));
+        const dataProps = props.filter( p => !isTagKey( getSymbolName( p )));
 
         if( dataProps.length === 0 && tags.length > 0 && props.length > 0 ){ continue }
 
@@ -1735,7 +1755,7 @@ export function peelTaggedIntersection(
     if( baseCandidates.length === 0 )
     {
         // tags only — fall through toward any
-        base = { getFlags : () => ts.TypeFlags.Any } as any;
+        base = { getFlags : () => TypeFlags.Any } as any;
     }
     else
     {
@@ -1749,43 +1769,45 @@ export function isValidMapKeyType( type: ts.Type, checker: ts.TypeChecker ): boo
 {
     let walk = type;
 
-    if( typeof walk.isIntersection === 'function' && walk.isIntersection())
+    if( isIntersectionType( walk ))
     {
         const peeled = peelTaggedIntersection( walk, checker );
 
         if( peeled ){ walk = peeled.base }
     }
 
-    if( typeof walk.isUnion === 'function' && walk.isUnion())
+    if( isUnionType( walk ))
     {
-        return walk.types.length > 0 && walk.types.every( t => isValidMapKeyType( t, checker ));
+        const arms = getUnionOrIntersectionTypes( walk );
+
+        return arms.length > 0 && arms.every( t => isValidMapKeyType( t, checker ));
     }
 
-    const flags = typeof walk.getFlags === 'function' ? walk.getFlags() : 0;
+    const flags = getTypeFlags( walk );
 
-    if( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown )){ return true }
+    if( flags & ( TypeFlags.Any | TypeFlags.Unknown )){ return true }
 
     if(
         flags & (
-            ts.TypeFlags.String |
-            ts.TypeFlags.Number |
-            ts.TypeFlags.Boolean |
-            ts.TypeFlags.BigInt |
-            ts.TypeFlags.StringLiteral |
-            ts.TypeFlags.NumberLiteral |
-            ts.TypeFlags.BooleanLiteral |
-            ts.TypeFlags.BigIntLiteral |
-            ts.TypeFlags.TemplateLiteral |
-            ts.TypeFlags.StringMapping
+            TypeFlags.String |
+            TypeFlags.Number |
+            TypeFlags.Boolean |
+            TypeFlags.BigInt |
+            TypeFlags.StringLiteral |
+            TypeFlags.NumberLiteral |
+            TypeFlags.BooleanLiteral |
+            TypeFlags.BigIntLiteral |
+            TypeFlags.TemplateLiteral |
+            TypeFlags.StringMapping
         )
     )
     {
         return true;
     }
 
-    if( typeof walk.isStringLiteral === 'function' && walk.isStringLiteral()){ return true }
+    if( isStringLiteralType( walk )){ return true }
 
-    if( typeof walk.isNumberLiteral === 'function' && walk.isNumberLiteral()){ return true }
+    if( isNumberLiteralType( walk )){ return true }
 
     if( isNativeEnumType( walk )){ return true }
 
@@ -1800,7 +1822,7 @@ export function assertValidMapKeyType( type: ts.Type, checker: ts.TypeChecker ):
 
     try
     {
-        label = checker.typeToString( type );
+        label = typeToString( checker, type );
     }
     catch
     { /* ignore */ }
@@ -1854,9 +1876,9 @@ function stringMappingSlotRegex(
 
     if( inner )
     {
-        const innerFlags = typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
+        const innerFlags = getTypeFlags( inner );
 
-        if(( innerFlags & ts.TypeFlags.StringMapping ) !== 0 )
+        if(( innerFlags & TypeFlags.StringMapping ) !== 0 )
         {
             const innerMapping = typeSymbolName( inner );
 
@@ -1870,9 +1892,9 @@ function stringMappingSlotRegex(
                 return `(?:${notUpper}${notLower}*)?`;
             }
         }
-        else if(( innerFlags & ts.TypeFlags.TemplateLiteral ) !== 0 )
+        else if(( innerFlags & TypeFlags.TemplateLiteral ) !== 0 )
         {
-            const tpl = inner as ts.TemplateLiteralType;
+            const tpl = getTemplateLiteralParts( inner );
             let body = '';
 
             for( let i = 0; i < tpl.texts.length; i++ )
@@ -1895,27 +1917,27 @@ function stringMappingSlotRegex(
 
             return body;
         }
-        else if(( innerFlags & ts.TypeFlags.Number ) !== 0 )
+        else if(( innerFlags & TypeFlags.Number ) !== 0 )
         {
             const expPart = mapping === 'Uppercase' ? 'E' : ( mapping === 'Lowercase' ? 'e' : '[eE]' );
 
             return `[+-]?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:${expPart}[+-]?[0-9]+)?`;
         }
-        else if(( innerFlags & ts.TypeFlags.BigInt ) !== 0 )
+        else if(( innerFlags & TypeFlags.BigInt ) !== 0 )
         {
             return '[+-]?[0-9]+';
         }
-        else if(( innerFlags & ts.TypeFlags.Boolean ) !== 0 )
+        else if(( innerFlags & TypeFlags.Boolean ) !== 0 )
         {
             return `(${applyCaseMapping( 'true', mapping )}|${applyCaseMapping( 'false', mapping )})`;
         }
-        else if( typeof inner.isStringLiteral === 'function' && inner.isStringLiteral())
+        else if( isStringLiteralType( inner ))
         {
-            return escapeRegexLiteral( applyCaseMapping( String( inner.value ), mapping ));
+            return escapeRegexLiteral( applyCaseMapping( String(( inner as any ).value ), mapping ));
         }
-        else if( typeof inner.isUnion === 'function' && inner.isUnion())
+        else if( isUnionType( inner ))
         {
-            return `(?:${inner.types.map( arm => stringMappingSlotRegex( mapping, arm, unicodeFlag, checker )).join( '|' )})`;
+            return `(?:${getUnionOrIntersectionTypes( inner ).map( arm => stringMappingSlotRegex( mapping, arm, unicodeFlag, checker )).join( '|' )})`;
         }
     }
 
@@ -1936,7 +1958,7 @@ export function buildStringMappingRegex(
     checker?    : ts.TypeChecker
 ): string
 {
-    return `^${stringMappingSlotRegex( typeSymbolName( mappingType ), mappingType.type, unicodeFlag, checker )}$`;
+    return `^${stringMappingSlotRegex( typeSymbolName( mappingType ), getStringMappingTarget( mappingType ), unicodeFlag, checker )}$`;
 }
 
 export function regexNeedsUnicodeFlag( regexStr: string ): boolean
@@ -1950,18 +1972,18 @@ function templateSlotRegex(
     checker?    : ts.TypeChecker
 ): string
 {
-    const subFlags = typeof subType.getFlags === 'function' ? subType.getFlags() : 0;
+    const subFlags = getTypeFlags( subType );
 
-    if( subFlags & ts.TypeFlags.String ){ return '[\\s\\S]*' }
+    if( subFlags & TypeFlags.String ){ return '[\\s\\S]*' }
 
-    if( subFlags & ts.TypeFlags.StringMapping )
+    if( subFlags & TypeFlags.StringMapping )
     {
-        return stringMappingSlotRegex( typeSymbolName( subType ), ( subType as ts.StringMappingType ).type, unicodeFlag, checker );
+        return stringMappingSlotRegex( typeSymbolName( subType ), getStringMappingTarget( subType ), unicodeFlag, checker );
     }
 
-    if( subFlags & ts.TypeFlags.TemplateLiteral )
+    if( subFlags & TypeFlags.TemplateLiteral )
     {
-        const tpl = subType as ts.TemplateLiteralType;
+        const tpl = getTemplateLiteralParts( subType );
         let body = '';
 
         for( let i = 0; i < tpl.texts.length; i++ )
@@ -1977,39 +1999,39 @@ function templateSlotRegex(
         return body;
     }
 
-    if( subFlags & ts.TypeFlags.Number ){ return '[+-]?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?' }
+    if( subFlags & TypeFlags.Number ){ return '[+-]?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?' }
 
-    if( subFlags & ts.TypeFlags.BigInt ){ return '[+-]?[0-9]+' }
+    if( subFlags & TypeFlags.BigInt ){ return '[+-]?[0-9]+' }
 
-    if( subFlags & ts.TypeFlags.Boolean ){ return '(true|false)' }
+    if( subFlags & TypeFlags.Boolean ){ return '(true|false)' }
 
-    if( typeof subType.isStringLiteral === 'function' && subType.isStringLiteral())
+    if( isStringLiteralType( subType ))
     {
-        return escapeRegexLiteral( String( subType.value ));
+        return escapeRegexLiteral( String(( subType as any ).value ));
     }
 
-    if( typeof subType.isNumberLiteral === 'function' && subType.isNumberLiteral())
+    if( isNumberLiteralType( subType ))
     {
-        return escapeRegexLiteral( String( subType.value ));
+        return escapeRegexLiteral( String(( subType as any ).value ));
     }
 
-    if( subFlags & ts.TypeFlags.BooleanLiteral )
+    if( subFlags & TypeFlags.BooleanLiteral )
     {
         return getBooleanLiteralValue( subType, checker ) === true ? 'true' : 'false';
     }
 
-    if( subFlags & ts.TypeFlags.BigIntLiteral )
+    if( subFlags & TypeFlags.BigIntLiteral )
     {
         return escapeRegexLiteral( bigIntLiteralText( subType ));
     }
 
-    if( subFlags & ts.TypeFlags.Null ){ return 'null' }
+    if( subFlags & TypeFlags.Null ){ return 'null' }
 
-    if( subFlags & ts.TypeFlags.Undefined ){ return 'undefined' }
+    if( subFlags & TypeFlags.Undefined ){ return 'undefined' }
 
-    if( typeof subType.isUnion === 'function' && subType.isUnion())
+    if( isUnionType( subType ))
     {
-        return `(?:${subType.types.map( t => templateSlotRegex( t, unicodeFlag, checker )).join( '|' )})`;
+        return `(?:${getUnionOrIntersectionTypes( subType ).map( t => templateSlotRegex( t, unicodeFlag, checker )).join( '|' )})`;
     }
 
     return '[\\s\\S]*';
@@ -2021,15 +2043,16 @@ export function buildTemplateLiteralRegex(
     checker?     : ts.TypeChecker
 ): string
 {
+    const tpl = getTemplateLiteralParts( templateType );
     let regexStr = '^';
 
-    for( let i = 0; i < templateType.texts.length; i++ )
+    for( let i = 0; i < tpl.texts.length; i++ )
     {
-        regexStr += escapeRegexLiteral( templateType.texts[i]);
+        regexStr += escapeRegexLiteral( tpl.texts[i]);
 
-        if( i < templateType.types.length )
+        if( i < tpl.types.length )
         {
-            regexStr += templateSlotRegex( templateType.types[i], unicodeFlag, checker );
+            regexStr += templateSlotRegex( tpl.types[i], unicodeFlag, checker );
         }
     }
 
@@ -2040,6 +2063,10 @@ export function buildTemplateLiteralRegex(
 
 export function bigIntLiteralText( type: ts.Type ): string
 {
+    const big = getBigIntLiteralValue( type );
+
+    if( big !== undefined ){ return big.toString() }
+
     const raw = ( type as any ).value;
 
     return typeof raw === 'object' && raw ? `${raw.negative ? '-' : ''}${raw.base10Value}` : String( raw );
@@ -2060,10 +2087,10 @@ export function classifyNullableUnion( arms: readonly ts.Type[]): NullableUnionC
 
     for( const arm of arms )
     {
-        const armFlags = arm.getFlags();
+        const armFlags = getTypeFlags( arm );
 
-        if( armFlags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void )){ hasUndefined = true }
-        else if( armFlags & ts.TypeFlags.Null ){ hasNull = true }
+        if( armFlags & ( TypeFlags.Undefined | TypeFlags.Void )){ hasUndefined = true }
+        else if( armFlags & TypeFlags.Null ){ hasNull = true }
         else { nonNullish.push( arm ) }
     }
 
@@ -2085,16 +2112,11 @@ export interface TupleInspection
 
 export function inspectTupleType( type: ts.Type, checker: ts.TypeChecker ): TupleInspection
 {
-    const tupleRef = type as ts.TupleTypeReference;
-    const fromChecker = ( checker as any ).getTypeArguments?.( tupleRef );
-    const typeArgs: readonly ts.Type[] = ( fromChecker && fromChecker.length > 0 )
-        ? fromChecker
-        : ( tupleRef.typeArguments || fromChecker || []);
-    const target = tupleRef.target || ( type as unknown as ts.TupleType );
-    const elementFlags: readonly ts.ElementFlags[] = target?.elementFlags || [];
-    const restIndex = elementFlags.findIndex( f => ( f & ( ts.ElementFlags.Rest | ts.ElementFlags.Variadic )) !== 0 );
+    const typeArgs = getTypeArguments( checker, type );
+    const elementFlags = getTupleElementFlags( type ) as readonly ts.ElementFlags[];
+    const restIndex = elementFlags.findIndex( f => ( f & ( ElementFlags.Rest | ElementFlags.Variadic )) !== 0 );
     const hasRest = restIndex !== -1 && restIndex < typeArgs.length;
-    const hasOptional = elementFlags.some( f => ( f & ts.ElementFlags.Optional ) !== 0 );
+    const hasOptional = elementFlags.some( f => ( f & ElementFlags.Optional ) !== 0 );
     const fixedCount = hasRest ? restIndex : typeArgs.length;
     const restType = hasRest ? typeArgs[restIndex] : undefined;
     const suffixTypes = hasRest ? typeArgs.slice( restIndex + 1 ) : [];
@@ -2102,7 +2124,7 @@ export function inspectTupleType( type: ts.Type, checker: ts.TypeChecker ): Tupl
 
     for( let i = 0; i < fixedCount; i++ )
     {
-        if( !( elementFlags[i] & ts.ElementFlags.Optional ))
+        if( !( elementFlags[i] & ElementFlags.Optional ))
         {
             minPrefix = i + 1;
         }

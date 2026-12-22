@@ -1,7 +1,20 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ModuleKind,
+    ModuleResolutionKind,
+    NewLineKind,
+    ScriptTarget,
+    createCompatSession,
+    getDefaultSession,
+    getLineAndCharacterOfPosition,
+    getLineStarts,
+    type CompatProgram
+}
+    from './ts-compat.js';
 import transformer from './transformer.js';
 import {
     collectStaticConstraintDiagnostics,
@@ -37,6 +50,7 @@ export interface BundlerTransformerController
     transform     : ( code: string, id: string ) => TransformOutput | null
     invalidate    : ( id?: string ) => void
     getWatchFiles : ( filePath?: string ) => string[]
+    dispose?      : () => void
 }
 
 export class TypecheckerDiagnosticError extends Error
@@ -53,11 +67,11 @@ export class TypecheckerDiagnosticError extends Error
 
 function formatStaticDiagnostic( d: ts.Diagnostic ): string
 {
-    const message = ts.flattenDiagnosticMessageText( d.messageText, '\n' );
+    const message = getDefaultSession().flattenDiagnosticMessageText( d.messageText, '\n' );
 
     if( d.file && typeof d.start === 'number' )
     {
-        const pos = d.file.getLineAndCharacterOfPosition( d.start );
+        const pos = getLineAndCharacterOfPosition( d.file, d.start );
 
         return `${d.file.fileName}:${pos.line + 1}:${pos.character + 1} - error TS${d.code}: ${message}`;
     }
@@ -67,12 +81,12 @@ function formatStaticDiagnostic( d: ts.Diagnostic ): string
 
 function toEsbuildError( d: ts.Diagnostic )
 {
-    const text = `[TS${d.code}] ${ts.flattenDiagnosticMessageText( d.messageText, '\n' )}`;
+    const text = `[TS${d.code}] ${getDefaultSession().flattenDiagnosticMessageText( d.messageText, '\n' )}`;
 
     if( d.file && typeof d.start === 'number' )
     {
-        const pos = d.file.getLineAndCharacterOfPosition( d.start );
-        const lineStarts = d.file.getLineStarts();
+        const pos = getLineAndCharacterOfPosition( d.file, d.start );
+        const lineStarts = getLineStarts( d.file );
         const lineStart = lineStarts[pos.line] ?? 0;
         const nextLineStart = pos.line + 1 < lineStarts.length ? lineStarts[pos.line + 1] : d.file.text.length;
         const lineText = d.file.text.slice( lineStart, nextLineStart ).replace( /\r?\n$/, '' );
@@ -611,19 +625,20 @@ const NON_INHERITED_REF_OPTIONS: ReadonlySet<string> = new Set([
 
 function resolveProjectReferenceConfigPath( refPath: string ): string | undefined
 {
-    if( ts.sys.fileExists( refPath )){ return refPath }
+    if( fs.existsSync( refPath ) && fs.statSync( refPath ).isFile()){ return refPath }
 
     const dirConfig = path.join( refPath, 'tsconfig.json' );
 
-    if( ts.sys.fileExists( dirConfig )){ return dirConfig }
+    if( fs.existsSync( dirConfig )){ return dirConfig }
 
     return undefined;
 }
 
 function collectReferencedProjectFiles(
+    session    : ReturnType<typeof createCompatSession>,
     references : readonly ts.ProjectReference[],
     fileNames  : Set<string>,
-    mergedOpts : ts.CompilerOptions,
+    mergedOpts : Record<string, any>,
     visited    : Set<string>
 ): void
 {
@@ -638,22 +653,23 @@ function collectReferencedProjectFiles(
         if( visited.has( normRef )){ continue }
 
         visited.add( normRef );
-        const refConfigFile = ts.readConfigFile( resolvedPath, ts.sys.readFile );
+        const refConfigFile = session.readConfigFile( resolvedPath );
 
         if( refConfigFile.error ){ continue }
 
-        const refParsed = ts.parseJsonConfigFileContent(
+        const refParsed = session.parseJsonConfigFileContent(
             refConfigFile.config,
-            ts.sys,
-            path.dirname( resolvedPath )
+            path.dirname( resolvedPath ),
+            undefined,
+            resolvedPath
         );
 
-        for( const fileName of refParsed.fileNames )
+        for( const fileName of refParsed.fileNames ?? [])
         {
             fileNames.add( fileName );
         }
 
-        for( const [ key, value ] of Object.entries( refParsed.options ))
+        for( const [ key, value ] of Object.entries( refParsed.options ?? {}))
         {
             if( NON_INHERITED_REF_OPTIONS.has( key )){ continue }
 
@@ -665,53 +681,58 @@ function collectReferencedProjectFiles(
 
         if( refParsed.projectReferences && refParsed.projectReferences.length > 0 )
         {
-            collectReferencedProjectFiles( refParsed.projectReferences, fileNames, mergedOpts, visited );
+            collectReferencedProjectFiles( session, refParsed.projectReferences, fileNames, mergedOpts, visited );
         }
     }
 }
 
-function loadTsConfig( options: TypecheckerBundlerOptions ): ts.ParsedCommandLine
+function loadTsConfig(
+    session : ReturnType<typeof createCompatSession>,
+    options : TypecheckerBundlerOptions
+): { options : Record<string, any>, fileNames : string[], errors : any[] }
 {
     const cwd = options.cwd ?? process.cwd();
     const configPath = options.tsconfig
         ? path.resolve( cwd, options.tsconfig )
-        : ts.findConfigFile( cwd, ts.sys.fileExists, 'tsconfig.json' );
+        : session.findConfigFile( cwd, ( f ) => fs.existsSync( f ), 'tsconfig.json' );
 
-    if( configPath && ts.sys.fileExists( configPath ))
+    if( configPath && fs.existsSync( configPath ))
     {
-        const configFile = ts.readConfigFile( configPath, ts.sys.readFile );
+        const configFile = session.readConfigFile( configPath );
 
         if( !configFile.error )
         {
-            const parsed = ts.parseJsonConfigFileContent(
+            const parsed = session.parseJsonConfigFileContent(
                 configFile.config,
-                ts.sys,
-                path.dirname( configPath )
+                path.dirname( configPath ),
+                undefined,
+                configPath
             );
 
             if( parsed.projectReferences && parsed.projectReferences.length > 0 )
             {
-                const fileNames = new Set<string>( parsed.fileNames );
-                const mergedOptions: ts.CompilerOptions = { ...parsed.options };
+                const fileNames = new Set<string>( parsed.fileNames ?? []);
+                const mergedOptions: Record<string, any> = { ...( parsed.options ?? {}) };
                 const visited = new Set<string>([ path.resolve( configPath ).replace( /\\/g, '/' ) ]);
-                collectReferencedProjectFiles( parsed.projectReferences, fileNames, mergedOptions, visited );
+                collectReferencedProjectFiles( session, parsed.projectReferences, fileNames, mergedOptions, visited );
 
                 return {
                     ...parsed,
                     options   : mergedOptions,
-                    fileNames : [ ...fileNames ]
+                    fileNames : [ ...fileNames ],
+                    errors    : parsed.errors ?? []
                 };
             }
 
-            return parsed;
+            return parsed as { options : Record<string, any>, fileNames : string[], errors : any[] };
         }
     }
 
     return {
         options : {
-            target           : ts.ScriptTarget.ES2022,
-            module           : ts.ModuleKind.ESNext,
-            moduleResolution : ts.ModuleResolutionKind.Bundler,
+            target           : ScriptTarget.ES2022,
+            module           : ModuleKind.ESNext,
+            moduleResolution : ModuleResolutionKind.Bundler,
             strict           : true
         },
         fileNames : [],
@@ -723,48 +744,32 @@ export function createBundlerTransformer(
     options: TypecheckerBundlerOptions = {}
 ): BundlerTransformerController
 {
-    const parsedConfig = loadTsConfig( options );
-    const compilerOptions: ts.CompilerOptions = {
+    const session = createCompatSession({ cwd : options.cwd ?? process.cwd() });
+    const parsedConfig = loadTsConfig( session, options );
+    const compilerOptions: Record<string, any> = {
         ...parsedConfig.options,
         noEmit : false
     };
     const rootFiles = new Set<string>(
-        parsedConfig.fileNames.map( f => path.resolve( f ).replace( /\\/g, '/' ))
+        ( parsedConfig.fileNames ?? []).map( f => path.resolve( f ).replace( /\\/g, '/' ))
     );
-    const overlays = new Map<string, { code : string, sourceFile : ts.SourceFile }>();
-    let cachedProgram: ts.Program | undefined;
-    let lastProgram: ts.Program | undefined;
+    const overlays = new Map<string, string>();
+    let cachedProgram: CompatProgram | undefined;
+    let lastProgram: CompatProgram | undefined;
+    const moduleResolver = session.createModuleResolver( compilerOptions );
 
-    const baseHost = ts.createCompilerHost( compilerOptions, true );
-    const origGetSourceFile = baseHost.getSourceFile.bind( baseHost );
-    const origFileExists = baseHost.fileExists.bind( baseHost );
-    const origReadFile = baseHost.readFile.bind( baseHost );
-
-    baseHost.fileExists = ( fileName: string ): boolean =>
+    const dispose = (): void =>
     {
-        const norm = path.resolve( fileName ).replace( /\\/g, '/' );
+        cachedProgram = undefined;
 
-        return overlays.has( norm ) || origFileExists( fileName );
-    };
+        if( lastProgram )
+        {
+            lastProgram.dispose();
+            lastProgram = undefined;
+        }
 
-    baseHost.readFile = ( fileName: string ): string | undefined =>
-    {
-        const norm = path.resolve( fileName ).replace( /\\/g, '/' );
-        const overlay = overlays.get( norm );
-
-        if( overlay ){ return overlay.code }
-
-        return origReadFile( fileName );
-    };
-
-    baseHost.getSourceFile = ( fileName, languageVersion, onError, shouldCreateNewSourceFile ) =>
-    {
-        const norm = path.resolve( fileName ).replace( /\\/g, '/' );
-        const overlay = overlays.get( norm );
-
-        if( overlay ){ return overlay.sourceFile }
-
-        return origGetSourceFile( fileName, languageVersion, onError, shouldCreateNewSourceFile );
+        moduleResolver.dispose();
+        session.dispose();
     };
 
     const invalidate = ( id?: string ): void =>
@@ -782,17 +787,17 @@ export function createBundlerTransformer(
         cachedProgram = undefined;
     };
 
-    const watchCacheByProgram = new WeakMap<ts.Program, Map<string, string[]>>();
+    const watchCacheByProgram = new WeakMap<CompatProgram, Map<string, string[]>>();
 
-    const collectAllProgramWatchFiles = ( prog: ts.Program ): string[] =>
+    const collectAllProgramWatchFiles = ( prog: CompatProgram ): string[] =>
     {
         const watched: string[] = [];
 
-        for( const sf of prog.getSourceFiles())
+        for( const name of prog.getSourceFileNames())
         {
-            if( sf.fileName.includes( 'node_modules' )){ continue }
+            if( name.includes( 'node_modules' )){ continue }
 
-            watched.push( sf.fileName );
+            watched.push( name );
         }
 
         return watched;
@@ -830,16 +835,14 @@ export function createBundlerTransformer(
         while( queue.length > 0 )
         {
             const current = queue.shift()!;
-            const pre = ts.preProcessFile( current.text, true, true );
+            const pre = session.preProcessFile( current );
 
             for( const imp of pre.importedFiles )
             {
-                const resolved = ts.resolveModuleName(
+                const resolved = moduleResolver.resolveModuleName(
                     imp.fileName,
-                    current.fileName,
-                    compilerOptions,
-                    baseHost
-                ).resolvedModule;
+                    current.fileName
+                )?.resolvedModule;
 
                 if( !resolved?.resolvedFileName ){ continue }
 
@@ -882,28 +885,28 @@ export function createBundlerTransformer(
         const cleanId = path.resolve( id.split( '?' )[0]).replace( /\\/g, '/' );
         const prev = overlays.get( cleanId );
 
-        if( !prev || prev.code !== code )
+        if( prev !== code )
         {
-            const sf = ts.createSourceFile(
-                cleanId,
-                code,
-                compilerOptions.target ?? ts.ScriptTarget.Latest,
-                true
-            );
-            overlays.set( cleanId, { code, sourceFile : sf });
+            overlays.set( cleanId, code );
             rootFiles.add( cleanId );
             cachedProgram = undefined;
         }
 
         if( !cachedProgram )
         {
-            cachedProgram = ts.createProgram({
+            const prevProgram = lastProgram;
+            cachedProgram = session.createProgram({
                 rootNames  : [ ...rootFiles ],
-                options    : compilerOptions,
-                host       : baseHost,
-                oldProgram : lastProgram
+                compilerOptions,
+                files      : overlays,
+                oldProgram : prevProgram?.isTs7 ? undefined : prevProgram?.program
             });
             lastProgram = cachedProgram;
+
+            if( prevProgram && prevProgram.isTs7 )
+            {
+                prevProgram.dispose();
+            }
         }
 
         const sourceFile = cachedProgram.getSourceFile( cleanId );
@@ -917,7 +920,7 @@ export function createBundlerTransformer(
 
         if( options.diagnostics )
         {
-            const diags = collectStaticConstraintDiagnostics( sourceFile, cachedProgram.getTypeChecker());
+            const diags = collectStaticConstraintDiagnostics( sourceFile, cachedProgram.checker );
 
             if( diags.length > 0 )
             {
@@ -925,27 +928,23 @@ export function createBundlerTransformer(
             }
         }
 
-        const transformResult = ts.transform(
-            sourceFile,
-            [ transformer( cachedProgram, { skipDiagnostics : true }) ],
-            compilerOptions
-        );
+        const runTransform = transformer( cachedProgram.program, { skipDiagnostics : true })();
+        const transformResult = session.transformNodes([sourceFile], runTransform );
         const transformedSf = transformResult.transformed[0] as ts.SourceFile;
         transformResult.dispose();
 
         if( transformedSf === sourceFile ){ return null }
 
-        const printer = ts.createPrinter({ newLine : ts.NewLineKind.LineFeed });
-        const printed = printer.printFile( transformedSf );
+        const printed = session.printFile( transformedSf, { newLine : NewLineKind.LineFeed });
 
         if( printed === code ){ return null }
 
         if( options.transpile )
         {
-            const transpiled = ts.transpileModule( printed, {
+            const transpiled = session.transpileModule( printed, {
                 compilerOptions : {
                     ...compilerOptions,
-                    module    : ts.ModuleKind.ESNext,
+                    module    : ModuleKind.ESNext,
                     sourceMap : true
                 },
                 fileName : cleanId
@@ -966,7 +965,7 @@ export function createBundlerTransformer(
         };
     };
 
-    return { transform, invalidate, getWatchFiles };
+    return { transform, invalidate, getWatchFiles, dispose };
 }
 
 function addPluginWatchFiles( pluginCtx: any, controller: BundlerTransformerController, filePath?: string ): void

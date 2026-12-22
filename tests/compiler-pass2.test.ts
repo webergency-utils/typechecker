@@ -1,5 +1,23 @@
 import { describe, it, expect, afterAll } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    DiagnosticCategory,
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    TypeFlags,
+    getDefaultSession,
+    getPropertyOfType,
+    getSymbolValueDeclaration,
+    getTypeAtLocation,
+    getTypeOfSymbolAtLocation,
+    isInterfaceDeclaration,
+    isTs7,
+    isTypeAliasDeclaration,
+    ts as rawTs
+}
+    from '../src/ts-compat.js';
 import * as esbuild from 'esbuild';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -29,7 +47,6 @@ import {
     TypecheckerDiagnosticError
 } from '../src/unplugin.js';
 import webpackLoader from '../src/webpack-loader.js';
-import { getCachedCompilerHost } from './helpers/compile.js';
 
 const tempDirs: string[] = [];
 
@@ -44,7 +61,7 @@ function makeTempDir( label: string ): string
 
 let virtualSeq = 0;
 
-function createVirtualProgram( files: Record<string, string> ): { program : ts.Program, paths : Record<string, string> }
+function createVirtualProgram( files: Record<string, string> ): { program : ts.Program, checker : ts.TypeChecker, paths : Record<string, string> }
 {
     const virtualFiles = new Map<string, string>();
     const paths: Record<string, string> = {};
@@ -57,18 +74,21 @@ function createVirtualProgram( files: Record<string, string> ): { program : ts.P
         paths[name] = abs;
     }
 
-    const opts: ts.CompilerOptions =
+    const opts: Record<string, any> =
     {
-        target           : ts.ScriptTarget.ES2022,
-        module           : ts.ModuleKind.NodeNext,
-        moduleResolution : ts.ModuleResolutionKind.NodeNext,
+        target           : ScriptTarget.ES2022,
+        module           : ModuleKind.NodeNext,
+        moduleResolution : ModuleResolutionKind.NodeNext,
         skipLibCheck     : true,
         strict           : true
     };
-    const host = getCachedCompilerHost( opts, virtualFiles );
-    const program = ts.createProgram( Object.values( paths ), opts, host );
+    const compatProg = getDefaultSession().createProgram({
+        rootNames       : Object.values( paths ),
+        compilerOptions : opts,
+        files           : virtualFiles
+    });
 
-    return { program, paths };
+    return { program : compatProg.program, checker : compatProg.checker, paths };
 }
 
 afterAll(() =>
@@ -85,7 +105,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
     {
         it( 'emits 90001 for invalid Format and Pattern string literals and accepts valid literals', () =>
         {
-            const { program, paths } = createVirtualProgram({
+            const { program, checker, paths } = createVirtualProgram({
                 'entry.ts' : `
                     import { constraint, tag } from './src/index.js';
 
@@ -111,7 +131,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
                 `
             });
             const sf = program.getSourceFile( paths['entry.ts'])!;
-            const diags = collectStaticConstraintDiagnostics( sf, program.getTypeChecker());
+            const diags = collectStaticConstraintDiagnostics( sf, checker );
             const msgs = diags.map( d => String( d.messageText ));
 
             expect( diags.every( d => d.code === LITERAL_CONSTRAINT_DIAGNOSTIC_CODE )).toBe( true );
@@ -125,7 +145,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
 
         it( 'guards Pattern static literal checking with isSafeRegexSource and skips invalid regex syntax without throwing', () =>
         {
-            const { program, paths } = createVirtualProgram({
+            const { program, checker, paths } = createVirtualProgram({
                 'entry.ts' : `
                     import { constraint } from './src/index.js';
 
@@ -137,7 +157,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
                 `
             });
             const sf = program.getSourceFile( paths['entry.ts'])!;
-            const diags = collectStaticConstraintDiagnostics( sf, program.getTypeChecker());
+            const diags = collectStaticConstraintDiagnostics( sf, checker );
 
             // Only 90002 definition diagnostics should be emitted — no ReDoS hang and no 90001 crash.
             expect( diags.some( d => d.code === CONTRADICTORY_CONSTRAINT_DIAGNOSTIC_CODE && String( d.messageText ).includes( 'ReDoS' ))).toBe( true );
@@ -147,7 +167,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
 
         it( 'emits 90003 diagnostics for unresolved type parameters and missing explicit <T> on macros', () =>
         {
-            const { program, paths } = createVirtualProgram({
+            const { program, checker, paths } = createVirtualProgram({
                 'entry.ts' : `
                     import {
                         is, validate, assert, assertGuard,
@@ -189,7 +209,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
                 `
             });
             const sf = program.getSourceFile( paths['entry.ts'])!;
-            const diags = collectStaticConstraintDiagnostics( sf, program.getTypeChecker());
+            const diags = collectStaticConstraintDiagnostics( sf, checker );
             const macroDiags = diags.filter( d => d.code === MACRO_MISUSE_DIAGNOSTIC_CODE );
             const msgs = macroDiags.map( d => String( d.messageText ));
 
@@ -203,9 +223,9 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
             expect( msgs.some( m => m.includes( "Macro 'jsonSchema()' requires an explicit type argument" ))).toBe( true );
         });
 
-        it( 'computes installStaticConstraintDiagnostics lazily per sourceFile and caches per file', () =>
+        it.skipIf( isTs7 )( 'computes installStaticConstraintDiagnostics lazily per sourceFile and caches per file', () =>
         {
-            const { program, paths } = createVirtualProgram({
+            const { program, checker, paths } = createVirtualProgram({
                 'a.ts' : `
                     import { constraint } from './src/index.js';
                     export const badA: number & constraint.Minimum<10> = 2;
@@ -246,11 +266,11 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
         });
     });
 
-    describe( '2. Language Service plugin config options & 100% coverage of src/plugin.ts', () =>
+    describe.skipIf( isTs7 )( '2. Language Service plugin config options & 100% coverage of src/plugin.ts', () =>
     {
         function makePluginFixture()
         {
-            const { program, paths } = createVirtualProgram({
+            const { program, checker, paths } = createVirtualProgram({
                 'bad.ts' : `
                     import type { constraint } from './src/index.js';
                     export const n: number & constraint.Minimum<10> = 2;
@@ -274,7 +294,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
                     getSemanticDiagnostics : () => [],
                     getCodeFixesAtPosition : () => []
                 } as unknown as ts.LanguageService;
-            const plugin = pluginInit({ typescript : ts });
+            const plugin = pluginInit({ typescript : rawTs as typeof ts });
 
             const defaultProxy = plugin.create({
                 languageService : ls,
@@ -282,7 +302,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
             } as unknown as ts.server.PluginCreateInfo );
             const errDiags = defaultProxy.getSemanticDiagnostics( badPath );
             expect( errDiags ).toHaveLength( 1 );
-            expect( errDiags[0].category ).toBe( ts.DiagnosticCategory.Error );
+            expect( errDiags[0].category ).toBe( DiagnosticCategory.Error );
             expect(( defaultProxy as any ).tag ).toBe( 'meta-prop' );
             expect( defaultProxy.getSemanticDiagnostics( cleanPath )).toEqual([]);
 
@@ -292,7 +312,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
             } as unknown as ts.server.PluginCreateInfo );
             const warnDiags = warnProxy.getSemanticDiagnostics( badPath );
             expect( warnDiags ).toHaveLength( 1 );
-            expect( warnDiags[0].category ).toBe( ts.DiagnosticCategory.Warning );
+            expect( warnDiags[0].category ).toBe( DiagnosticCategory.Warning );
         });
 
         it( 'supports enabled: false to completely bypass diagnostics and code fixes', () =>
@@ -304,7 +324,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
                 start       : 0,
                 length      : 1,
                 messageText : 'base-only',
-                category    : ts.DiagnosticCategory.Error,
+                category    : DiagnosticCategory.Error,
                 code        : 1234
             };
             const baseFix: ts.CodeFixAction =
@@ -319,7 +339,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
                     getSemanticDiagnostics : () => [baseDiag],
                     getCodeFixesAtPosition : () => [baseFix]
                 } as unknown as ts.LanguageService;
-            const plugin = pluginInit({ typescript : ts });
+            const plugin = pluginInit({ typescript : rawTs as typeof ts });
             const disabledProxy = plugin.create({
                 languageService : ls,
                 config          : { enabled : false }
@@ -340,7 +360,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
                     getProgram             : () => program,
                     getSemanticDiagnostics : () => []
                 } as unknown as ts.LanguageService;
-            const plugin = pluginInit({ typescript : ts });
+            const plugin = pluginInit({ typescript : rawTs as typeof ts });
             const proxy = plugin.create({
                 languageService : lsNoBaseFixes,
                 config          : { enabled : true, severity : 'error' }
@@ -668,7 +688,7 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
     {
         it( 'handles circular types, boolean literals, symbols, and template literals without internal .id or .intrinsicName', () =>
         {
-            const { program, paths } = createVirtualProgram({
+            const { program, checker, paths } = createVirtualProgram({
                 'types.ts' : `
                     export interface Node
                     {
@@ -683,18 +703,17 @@ describe( 'Compiler Pass 2 — Static Diagnostics, Plugin Config, Bundler Perf/D
                     export type NodeUnion = { kind: true; a: number } | { kind: false; b: string };
                 `
             });
-            const checker = program.getTypeChecker();
             const sf = program.getSourceFile( paths['types.ts'])!;
-            const nodeDecl = sf.statements.find( ts.isInterfaceDeclaration )!;
-            const unionDecl = sf.statements.find( ts.isTypeAliasDeclaration )!;
-            const nodeType = checker.getTypeAtLocation( nodeDecl );
-            const unionType = checker.getTypeAtLocation( unionDecl );
+            const nodeDecl = sf.statements.find( isInterfaceDeclaration )!;
+            const unionDecl = sf.statements.find( isTypeAliasDeclaration )!;
+            const nodeType = getTypeAtLocation( checker, nodeDecl );
+            const unionType = getTypeAtLocation( checker, unionDecl );
 
             // Verify public checker.typeToString path works even when internal `intrinsicName`/`id` are absent (TS 6 shape)
-            const flagProp = checker.getPropertyOfType( nodeType, 'flag' )!;
-            const trueType = checker.getTypeOfSymbolAtLocation( flagProp, flagProp.valueDeclaration! );
+            const flagProp = getPropertyOfType( checker, nodeType, 'flag' )!;
+            const trueType = getTypeOfSymbolAtLocation( checker, flagProp, getSymbolValueDeclaration( flagProp )! );
             expect( getBooleanLiteralValue( trueType, checker )).toBe( true );
-            const ts6LikeTrue = { getFlags : () => ts.TypeFlags.BooleanLiteral } as unknown as ts.Type;
+            const ts6LikeTrue = { getFlags : () => TypeFlags.BooleanLiteral } as unknown as ts.Type;
             const ts6LikeChecker = { typeToString : () => 'true' } as unknown as ts.TypeChecker;
             expect( getBooleanLiteralValue( ts6LikeTrue, ts6LikeChecker )).toBe( true );
 

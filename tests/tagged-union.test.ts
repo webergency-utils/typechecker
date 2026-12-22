@@ -45,7 +45,7 @@ describe( 'Tagged unions', () =>
             );
 
             // The Map is applied to the outer arrow rather than constructed inside the validating one.
-            expect( compiled ).toMatch( /\(byTag => \(v, path, ctx\) => __tc_vTaggedUnion/ );
+            expect( compiled ).toMatch( /\((?:\(byTag\)|byTag) => \(v, path, ctx\) => __tc_vTaggedUnion/ );
             expect( compiled ).toMatch( /\)\)\(new Map\(/ );
         });
 

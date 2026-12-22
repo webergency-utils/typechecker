@@ -1,4 +1,28 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ElementFlags,
+    TypeFlags,
+    createSyntheticUnionType,
+    getBooleanLiteralValue,
+    getStringMappingTarget,
+    getSymbolName,
+    getTypeArguments,
+    getTypeFlags,
+    getTypeId,
+    getUnionOrIntersectionTypes,
+    isArrayType,
+    isDeclarationFile,
+    isExternalModule,
+    isIntersectionType,
+    isNumberLiteralType,
+    isStringLiteralType,
+    isTupleType,
+    isUnionType,
+    getSourceFileOfNode,
+    typeToString
+}
+    from '../ts-compat.js';
 import { ValidationMode, type UnionResolution } from '../runtime/validators.js';
 import type { CasingFormat } from '../runtime/casing.js';
 import type { BigIntWireFormat } from '../runtime/serializer-runtime.js';
@@ -21,6 +45,7 @@ import
     regexNeedsUnicodeFlag,
     safePropAccess,
     stripUndefinedFromUnion,
+    tagSyntheticUnionLabel,
     TemplateIndexInfo,
     tryMergeObjectTypes,
     tryTaggedUnionTypes,
@@ -83,8 +108,7 @@ function resolveClassCheck( type: ts.Type, scope: ICustomFunctionScope ): ClassC
 
     const declaration = classIdentity.declaration;
     const fromAmbientGlobal = declaration !== undefined
-        && declaration.getSourceFile().isDeclarationFile
-        && !ts.isExternalModule( declaration.getSourceFile());
+        && isDeclarationFile( getSourceFileOfNode( declaration )) && !isExternalModule( getSourceFileOfNode( declaration ));
     const ctorExpr = ( fromAmbientGlobal || !declaration )
         ? `( globalThis[${JSON.stringify( classIdentity.name )}] )`
         : scope.bind( classIdentity );
@@ -218,7 +242,7 @@ function buildJsonSerializer(
     assertNotTypeParameter( type );
 
     const { mode, unionResolution } = ctx;
-    const typeId = ( type as any ).id;
+    const typeId = getTypeId( type );
     const sfx = depth === 0 ? '' : `_${depth}`;
 
     if( typeof typeId === 'number' )
@@ -245,7 +269,7 @@ function buildJsonSerializer(
         // Peel brands/tags — serialize ignores constraints, walks base; tags feed ctx.tags.
         let tags: string[] = [];
 
-        if( typeof type.isIntersection === 'function' && type.isIntersection())
+        if( isIntersectionType( type ))
         {
             const origIntersection = type;
             const peeled = peelTaggedIntersection( type, checker, ctx.scope );
@@ -256,9 +280,9 @@ function buildJsonSerializer(
                 type = peeled.base;
             }
 
-            if( typeof type.isIntersection === 'function' && type.isIntersection())
+            if( isIntersectionType( type ))
             {
-                const merged = tryMergeObjectTypes( type.types, checker, type === origIntersection ? origIntersection : type );
+                const merged = tryMergeObjectTypes( getUnionOrIntersectionTypes( type ), checker, type === origIntersection ? origIntersection : type );
 
                 if( merged )
                 {
@@ -267,28 +291,28 @@ function buildJsonSerializer(
             }
         }
 
-        const flags = typeof type.getFlags === 'function' ? type.getFlags() : ts.TypeFlags.Any;
+        const flags = getTypeFlags( type );
         const pathLiteral = pathExpr;
 
-        if( flags & ts.TypeFlags.Never )
+        if( flags & TypeFlags.Never )
         {
             return `( function(){ throw new __tcRuntime.SerializationError( ${pathLiteral}, "Type<never>" ); })()`;
         }
 
         // Match validators.any / parse passthrough — emit JSON for whatever value is there.
-        if( flags & ts.TypeFlags.Any || flags & ts.TypeFlags.Unknown )
+        if( flags & TypeFlags.Any || flags & TypeFlags.Unknown )
         {
             return bindTransformed( varName, pathLiteral, 'Object', tags, v => `__tcRuntime.serializeAny( ${v}, ${pathLiteral} )` );
         }
 
-        if( flags & ts.TypeFlags.NonPrimitive )
+        if( flags & TypeFlags.NonPrimitive )
         {
             return bindTransformed( varName, pathLiteral, 'Object', tags, v =>
                 `( function( obj ){ __tcRuntime.checkPlainObject( obj, ${pathLiteral} ); return __tcRuntime.serializeAny( obj, ${pathLiteral} ); })( ${v} )`
             );
         }
 
-        if( typeof type.isStringLiteral === 'function' && type.isStringLiteral())
+        if( isStringLiteralType( type ))
         {
             const strType = type as ts.StringLiteralType;
             const expected = JSON.stringify( strType.value );
@@ -299,7 +323,7 @@ function buildJsonSerializer(
             );
         }
 
-        if( typeof type.isNumberLiteral === 'function' && type.isNumberLiteral())
+        if( isNumberLiteralType( type ))
         {
             const numType = type as ts.NumberLiteralType;
             const litCode = `Literal<${numType.value}>`;
@@ -309,9 +333,9 @@ function buildJsonSerializer(
             );
         }
 
-        if( flags & ts.TypeFlags.BooleanLiteral )
+        if( flags & TypeFlags.BooleanLiteral )
         {
-            const expected = ( type as any ).intrinsicName === 'true';
+            const expected = getBooleanLiteralValue( type, checker ) === true;
             const litCode = `Literal<${expected}>`;
 
             return bindTransformed( varName, pathLiteral, 'literal', tags, v =>
@@ -319,7 +343,7 @@ function buildJsonSerializer(
             );
         }
 
-        if( flags & ts.TypeFlags.BigIntLiteral )
+        if( flags & TypeFlags.BigIntLiteral )
         {
             const lit = bigIntLiteralText( type );
             const litCode = `Literal<${lit}n>`;
@@ -332,10 +356,10 @@ function buildJsonSerializer(
             );
         }
 
-        if( flags & ts.TypeFlags.TemplateLiteral )
+        if( flags & TypeFlags.TemplateLiteral )
         {
-            const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true );
-            const expected = `Type<${checker.typeToString( type )}>`;
+            const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true, checker );
+            const expected = `Type<${typeToString( checker, type )}>`;
             const reVar = `__re_${hoisted.length}`;
             const reExpr = regexNeedsUnicodeFlag( regexStr )
                 ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
@@ -347,19 +371,19 @@ function buildJsonSerializer(
             );
         }
 
-        if( flags & ts.TypeFlags.StringMapping )
+        if( flags & TypeFlags.StringMapping )
         {
             const smType = type as ts.StringMappingType;
             const mappingName = typeSymbolName( smType );
-            const inner = smType.type;
-            const innerFlags = inner && typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
-            const innerMapping = ( innerFlags & ts.TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
-            const expected = `Type<${checker.typeToString( type )}>`;
+            const inner = getStringMappingTarget( smType );
+            const innerFlags = inner && getTypeFlags( inner );
+            const innerMapping = ( innerFlags & TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
+            const expected = `Type<${typeToString( checker, type )}>`;
             let reVar: string | undefined;
 
-            if( inner && !innerMapping && ( innerFlags & ts.TypeFlags.String ) === 0 )
+            if( inner && !innerMapping && ( innerFlags & TypeFlags.String ) === 0 )
             {
-                const regexStr = buildStringMappingRegex( smType, true );
+                const regexStr = buildStringMappingRegex( smType, true, checker );
                 reVar = `__re_${hoisted.length}`;
                 const reExpr = regexNeedsUnicodeFlag( regexStr )
                     ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
@@ -386,26 +410,26 @@ function buildJsonSerializer(
             });
         }
 
-        if( flags & ts.TypeFlags.String )
+        if( flags & TypeFlags.String )
         {
             return bindTransformed( varName, pathLiteral, 'string', tags, v => `__tcRuntime.serializeString( ${v}, ${pathLiteral} )` );
         }
 
-        if( flags & ts.TypeFlags.Number )
+        if( flags & TypeFlags.Number )
         {
             return bindTransformed( varName, pathLiteral, 'number', tags, v =>
                 `( typeof ${v} === 'number' && Number.isFinite( ${v} ) ? String( ${v} ) : ( function(){ throw new __tcRuntime.SerializationError( ${pathLiteral}, "Type<number>" ); })() )`
             );
         }
 
-        if( flags & ts.TypeFlags.Boolean )
+        if( flags & TypeFlags.Boolean )
         {
             return bindTransformed( varName, pathLiteral, 'boolean', tags, v =>
                 `( typeof ${v} === 'boolean' ? ( ${v} ? 'true' : 'false' ) : ( function(){ throw new __tcRuntime.SerializationError( ${pathLiteral}, "Type<boolean>" ); })() )`
             );
         }
 
-        if( flags & ts.TypeFlags.BigInt )
+        if( flags & TypeFlags.BigInt )
         {
             const emitExpr = ( v: string ): string => ctx.bigintAs === 'number'
                 ? `String( ${v} )`
@@ -416,12 +440,12 @@ function buildJsonSerializer(
             );
         }
 
-        if( flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void ))
+        if( flags & ( TypeFlags.Undefined | TypeFlags.Void ))
         {
             return `( ${varName} === undefined ? 'null' : ( function(){ throw new __tcRuntime.SerializationError( ${pathLiteral}, "Type<undefined>" ); })() )`;
         }
 
-        if( flags & ts.TypeFlags.Null )
+        if( flags & TypeFlags.Null )
         {
             return `( ${varName} === null ? 'null' : ( function(){ throw new __tcRuntime.SerializationError( ${pathLiteral}, "Type<null>" ); })() )`;
         }
@@ -432,8 +456,12 @@ function buildJsonSerializer(
 
             if( members.length > 0 )
             {
+                const unionType = createSyntheticUnionType( members );
+
+                if( members.length > 1 ){ tagSyntheticUnionLabel( unionType, 'Type<Union>' ) }
+
                 return buildJsonSerializer(
-                    { isUnion : () => true, types : members, getFlags : () => ts.TypeFlags.Union } as any,
+                    unionType,
                     checker,
                     ctx,
                     pathExpr,
@@ -479,7 +507,7 @@ function buildJsonSerializer(
             return bindTransformed( varName, pathLiteral, 'instance', tags, v => `__tcRuntime.serializeBuffer( ${v}, ${pathLiteral} )` );
         }
 
-        if( typeof checker.isTupleType === 'function' && checker.isTupleType( type ))
+        if( isTupleType( checker, type ))
         {
             const { typeArgs, elementFlags, hasRest, hasOptional, fixedCount, minItems, restType, suffixTypes } = inspectTupleType( type, checker );
 
@@ -507,7 +535,7 @@ function buildJsonSerializer(
 
                 for( let i = 0; i < fixedCount; i++ )
                 {
-                    const isOpt = ( elementFlags[i] & ts.ElementFlags.Optional ) !== 0;
+                    const isOpt = ( elementFlags[i] & ElementFlags.Optional ) !== 0;
                     const elemType = isOpt ? stripUndefinedFromUnion( typeArgs[i]) : typeArgs[i];
                     const childPath = pathExpr === '""' ? `"[" + ${i} + "]"` : `(${pathExpr}) + "[" + ${i} + "]"`;
                     const elemSer = buildJsonSerializer( elemType, checker, ctx, childPath, `${varName}[${i}]`, visited, hoisted, depth + 1, recDefs );
@@ -545,7 +573,7 @@ function buildJsonSerializer(
 
             for( let i = 0; i < fixedCount; i++ )
             {
-                const isOpt = ( elementFlags[i] & ts.ElementFlags.Optional ) !== 0;
+                const isOpt = ( elementFlags[i] & ElementFlags.Optional ) !== 0;
                 const elemType = isOpt ? stripUndefinedFromUnion( typeArgs[i]) : typeArgs[i];
                 const childPath = pathExpr === '""' ? `"[" + ${i} + "]"` : `(${pathExpr}) + "[" + ${i} + "]"`;
                 const elemSer = buildJsonSerializer( elemType, checker, ctx, childPath, `${varName}[${i}]`, visited, hoisted, depth + 1, recDefs );
@@ -563,10 +591,10 @@ function buildJsonSerializer(
             return `( function(){ if( !Array.isArray( ${varName} ) || ${varName}.length < ${minItems} || ${varName}.length > ${fixedCount} ){ throw new __tcRuntime.SerializationError( ${pathLiteral}, "Tuple<${minItems}..${fixedCount}>" ); } let ${endVar} = ${varName}.length; while( ${endVar} > ${minItems} && ${varName}[${endVar} - 1] === undefined ){ ${endVar}--; } const __tp = []; ${fixedStmts.join( ' ' )} return "[" + __tp.join( "," ) + "]"; })()`;
         }
 
-        if( typeof checker.isArrayType === 'function' && checker.isArrayType( type ))
+        if( isArrayType( checker, type ))
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function' ? checker.getTypeArguments( type as ts.TypeReference ) : [];
-            const elemType = typeArgs[0] || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const typeArgs = getTypeArguments( checker, type );
+            const elemType = typeArgs[0] || ({ getFlags : () => TypeFlags.Any } as any );
             const itemVar = `item${sfx}`;
             const idxVar = `i${sfx}`;
             const elemPath = pathExpr === '""' ? `"[" + ${idxVar} + "]"` : `(${pathExpr}) + "[" + ${idxVar} + "]"`;
@@ -577,10 +605,8 @@ function buildJsonSerializer(
 
         if( symbolName === 'Set' || symbolName === 'ReadonlySet' )
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( type as ts.TypeReference )
-                : ( type as ts.TypeReference ).typeArguments || [];
-            const elemType = typeArgs[0] || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const typeArgs = getTypeArguments( checker, type );
+            const elemType = typeArgs[0] || ({ getFlags : () => TypeFlags.Any } as any );
             const itemVar = `item${sfx}`;
             const idxVar = `i${sfx}`;
             const elemPath = pathExpr === '""' ? `"[" + ${idxVar} + "]"` : `(${pathExpr}) + "[" + ${idxVar} + "]"`;
@@ -593,11 +619,9 @@ function buildJsonSerializer(
 
         if( symbolName === 'Map' || symbolName === 'ReadonlyMap' )
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( type as ts.TypeReference )
-                : ( type as ts.TypeReference ).typeArguments || [];
-            const keyType = typeArgs[0] || ({ getFlags : () => ts.TypeFlags.Any } as any );
-            const valueType = typeArgs[1] || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const typeArgs = getTypeArguments( checker, type );
+            const keyType = typeArgs[0] || ({ getFlags : () => TypeFlags.Any } as any );
+            const valueType = typeArgs[1] || ({ getFlags : () => TypeFlags.Any } as any );
             assertValidMapKeyType( keyType, checker );
             const kVar = `k${sfx}`;
             const vVar = `v${sfx}`;
@@ -612,9 +636,9 @@ function buildJsonSerializer(
             );
         }
 
-        if( typeof type.isUnion === 'function' && type.isUnion())
+        if( isUnionType( type ))
         {
-            const { hasUndefined, hasNull, nonNullish } = classifyNullableUnion( type.types );
+            const { hasUndefined, hasNull, nonNullish } = classifyNullableUnion( getUnionOrIntersectionTypes( type ));
 
             if( nonNullish.length === 1 && ( hasUndefined || hasNull ))
             {
@@ -635,7 +659,7 @@ function buildJsonSerializer(
             }
 
             const label = unionExpectedLabel( type, checker );
-            const tagged = tryTaggedUnionTypes( type.types, checker );
+            const tagged = tryTaggedUnionTypes( getUnionOrIntersectionTypes( type ), checker );
 
             if( tagged )
             {
@@ -669,8 +693,8 @@ function buildJsonSerializer(
             }
 
             const sortedTypes = unionResolution === 'declaration-order'
-                ? type.types.slice()
-                : sortUnionArmsBySpecificity( type.types, checker );
+                ? getUnionOrIntersectionTypes( type ).slice()
+                : sortUnionArmsBySpecificity( getUnionOrIntersectionTypes( type ), checker );
             const valVar = `val${sfx}`;
             const armFns = sortedTypes.map( arm =>
                 `( ${valVar} ) => ${buildJsonSerializer( arm, checker, ctx, pathExpr, valVar, visited, hoisted, depth + 1, recDefs )}`
@@ -888,7 +912,7 @@ function buildQuerySerializer(
     assertNotTypeParameter( type );
 
     const { mode, unionResolution } = ctx;
-    const typeId = ( type as any ).id;
+    const typeId = getTypeId( type );
     const sfx = depth === 0 ? '' : `_${depth}`;
 
     if( typeof typeId === 'number' )
@@ -914,7 +938,7 @@ function buildQuerySerializer(
     {
         let tags: string[] = [];
 
-        if( typeof type.isIntersection === 'function' && type.isIntersection())
+        if( isIntersectionType( type ))
         {
             const origIntersection = type;
             const peeled = peelTaggedIntersection( type, checker, ctx.scope );
@@ -925,9 +949,9 @@ function buildQuerySerializer(
                 type = peeled.base;
             }
 
-            if( typeof type.isIntersection === 'function' && type.isIntersection())
+            if( isIntersectionType( type ))
             {
-                const merged = tryMergeObjectTypes( type.types, checker, type === origIntersection ? origIntersection : type );
+                const merged = tryMergeObjectTypes( getUnionOrIntersectionTypes( type ), checker, type === origIntersection ? origIntersection : type );
 
                 if( merged )
                 {
@@ -936,36 +960,36 @@ function buildQuerySerializer(
             }
         }
 
-        const flags = typeof type.getFlags === 'function' ? type.getFlags() : ts.TypeFlags.Any;
+        const flags = getTypeFlags( type );
 
-        if( flags & ts.TypeFlags.Never )
+        if( flags & TypeFlags.Never )
         {
             return `throw new __tcRuntime.SerializationError( ${prefixExpr}, "Type<never>" );`;
         }
 
-        if( flags & ts.TypeFlags.Any || flags & ts.TypeFlags.Unknown )
+        if( flags & TypeFlags.Any || flags & TypeFlags.Unknown )
         {
             return bindTransformedStmt( varName, prefixExpr, 'Object', tags, v => `__tcRuntime.appendQueryAny( params, ${v}, ${prefixExpr} );` );
         }
 
-        if( flags & ts.TypeFlags.NonPrimitive )
+        if( flags & TypeFlags.NonPrimitive )
         {
             return bindTransformedStmt( varName, prefixExpr, 'Object', tags, v =>
                 `__tcRuntime.checkPlainObject( ${v}, ${prefixExpr} ); __tcRuntime.appendQueryAny( params, ${v}, ${prefixExpr} );`
             );
         }
 
-        if( flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void ))
+        if( flags & ( TypeFlags.Undefined | TypeFlags.Void ))
         {
             return `if( ${varName} !== undefined ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, "Type<undefined>" ); }`;
         }
 
-        if( flags & ts.TypeFlags.Null )
+        if( flags & TypeFlags.Null )
         {
             return `if( ${varName} !== null ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, "Type<null>" ); } params.push( encodeURIComponent( ${prefixExpr} ) + "=" );`;
         }
 
-        if( typeof type.isStringLiteral === 'function' && type.isStringLiteral())
+        if( isStringLiteralType( type ))
         {
             const strType = type as ts.StringLiteralType;
             const expected = JSON.stringify( strType.value );
@@ -976,7 +1000,7 @@ function buildQuerySerializer(
             );
         }
 
-        if( typeof type.isNumberLiteral === 'function' && type.isNumberLiteral())
+        if( isNumberLiteralType( type ))
         {
             const numType = type as ts.NumberLiteralType;
             const litCode = `Literal<${numType.value}>`;
@@ -986,9 +1010,9 @@ function buildQuerySerializer(
             );
         }
 
-        if( flags & ts.TypeFlags.BooleanLiteral )
+        if( flags & TypeFlags.BooleanLiteral )
         {
-            const expected = ( type as any ).intrinsicName === 'true';
+            const expected = getBooleanLiteralValue( type, checker ) === true;
             const litCode = `Literal<${expected}>`;
 
             return bindTransformedStmt( varName, prefixExpr, 'literal', tags, v =>
@@ -996,7 +1020,7 @@ function buildQuerySerializer(
             );
         }
 
-        if( flags & ts.TypeFlags.BigIntLiteral )
+        if( flags & TypeFlags.BigIntLiteral )
         {
             const lit = bigIntLiteralText( type );
             const litCode = `Literal<${lit}n>`;
@@ -1006,10 +1030,10 @@ function buildQuerySerializer(
             );
         }
 
-        if( flags & ts.TypeFlags.TemplateLiteral )
+        if( flags & TypeFlags.TemplateLiteral )
         {
-            const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true );
-            const expected = `Type<${checker.typeToString( type )}>`;
+            const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true, checker );
+            const expected = `Type<${typeToString( checker, type )}>`;
             const reVar = `__re_${hoisted.length}`;
             const reExpr = regexNeedsUnicodeFlag( regexStr )
                 ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
@@ -1021,19 +1045,19 @@ function buildQuerySerializer(
             );
         }
 
-        if( flags & ts.TypeFlags.StringMapping )
+        if( flags & TypeFlags.StringMapping )
         {
             const smType = type as ts.StringMappingType;
             const mappingName = typeSymbolName( smType );
-            const inner = smType.type;
-            const innerFlags = inner && typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
-            const innerMapping = ( innerFlags & ts.TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
-            const expected = `Type<${checker.typeToString( type )}>`;
+            const inner = getStringMappingTarget( smType );
+            const innerFlags = inner && getTypeFlags( inner );
+            const innerMapping = ( innerFlags & TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
+            const expected = `Type<${typeToString( checker, type )}>`;
             let reVar: string | undefined;
 
-            if( inner && !innerMapping && ( innerFlags & ts.TypeFlags.String ) === 0 )
+            if( inner && !innerMapping && ( innerFlags & TypeFlags.String ) === 0 )
             {
-                const regexStr = buildStringMappingRegex( smType, true );
+                const regexStr = buildStringMappingRegex( smType, true, checker );
                 reVar = `__re_${hoisted.length}`;
                 const reExpr = regexNeedsUnicodeFlag( regexStr )
                     ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
@@ -1060,28 +1084,28 @@ function buildQuerySerializer(
             });
         }
 
-        if( flags & ts.TypeFlags.String )
+        if( flags & TypeFlags.String )
         {
             return bindTransformedStmt( varName, prefixExpr, 'string', tags, v =>
                 `if( typeof ${v} !== "string" ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, "Type<string>" ); } params.push( encodeURIComponent( ${prefixExpr} ) + "=" + encodeURIComponent( ${v} ) );`
             );
         }
 
-        if( flags & ts.TypeFlags.Number )
+        if( flags & TypeFlags.Number )
         {
             return bindTransformedStmt( varName, prefixExpr, 'number', tags, v =>
                 `if( typeof ${v} !== "number" || !Number.isFinite( ${v} ) ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, "Type<number>" ); } params.push( encodeURIComponent( ${prefixExpr} ) + "=" + encodeURIComponent( String( ${v} ) ) );`
             );
         }
 
-        if( flags & ts.TypeFlags.Boolean )
+        if( flags & TypeFlags.Boolean )
         {
             return bindTransformedStmt( varName, prefixExpr, 'boolean', tags, v =>
                 `if( typeof ${v} !== "boolean" ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, "Type<boolean>" ); } params.push( encodeURIComponent( ${prefixExpr} ) + "=" + ( ${v} ? "true" : "false" ) );`
             );
         }
 
-        if( flags & ts.TypeFlags.BigInt )
+        if( flags & TypeFlags.BigInt )
         {
             return bindTransformedStmt( varName, prefixExpr, 'bigint', tags, v =>
                 `if( typeof ${v} !== "bigint" ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, "Type<bigint>" ); } params.push( encodeURIComponent( ${prefixExpr} ) + "=" + encodeURIComponent( String( ${v} ) ) );`
@@ -1094,8 +1118,12 @@ function buildQuerySerializer(
 
             if( members.length > 0 )
             {
+                const unionType = createSyntheticUnionType( members );
+
+                if( members.length > 1 ){ tagSyntheticUnionLabel( unionType, 'Type<Union>' ) }
+
                 return buildQuerySerializer(
-                    { isUnion : () => true, types : members, getFlags : () => ts.TypeFlags.Union } as any,
+                    unionType,
                     checker,
                     ctx,
                     varName,
@@ -1149,7 +1177,7 @@ function buildQuerySerializer(
             );
         }
 
-        if( typeof checker.isTupleType === 'function' && checker.isTupleType( type ))
+        if( isTupleType( checker, type ))
         {
             const { typeArgs, elementFlags, hasRest, hasOptional, fixedCount, minItems, restType, suffixTypes } = inspectTupleType( type, checker );
 
@@ -1168,7 +1196,7 @@ function buildQuerySerializer(
 
             for( let i = 0; i < fixedCount; i++ )
             {
-                const isOpt = ( elementFlags[i] & ts.ElementFlags.Optional ) !== 0;
+                const isOpt = ( elementFlags[i] & ElementFlags.Optional ) !== 0;
                 const elemType = isOpt ? stripUndefinedFromUnion( typeArgs[i]) : typeArgs[i];
                 const elemSer = buildQuerySerializer( elemType, checker, ctx, `${varName}[${i}]`, `(${prefixExpr}) + "[${i}]"`, visited, hoisted, depth + 1, recDefs );
 
@@ -1200,10 +1228,10 @@ function buildQuerySerializer(
             return `if( !Array.isArray( ${varName} ) || ${varName}.length < ${minItems} || ${varName}.length > ${fixedCount} ){ throw new __tcRuntime.SerializationError( ${prefixExpr}, "Tuple<${minItems}..${fixedCount}>" ); } ${fixedStmts.join( ' ' )}`;
         }
 
-        if( typeof checker.isArrayType === 'function' && checker.isArrayType( type ))
+        if( isArrayType( checker, type ))
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function' ? checker.getTypeArguments( type as ts.TypeReference ) : [];
-            const elemType = typeArgs[0] || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const typeArgs = getTypeArguments( checker, type );
+            const elemType = typeArgs[0] || ({ getFlags : () => TypeFlags.Any } as any );
             const itemVar = `item${sfx}`;
             const elemCode = buildQuerySerializer( elemType, checker, ctx, itemVar, `(${prefixExpr}) + "[]"`, visited, hoisted, depth + 1, recDefs );
 
@@ -1212,10 +1240,8 @@ function buildQuerySerializer(
 
         if( symbolName === 'Set' || symbolName === 'ReadonlySet' )
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( type as ts.TypeReference )
-                : ( type as ts.TypeReference ).typeArguments || [];
-            const elemType = typeArgs[0] || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const typeArgs = getTypeArguments( checker, type );
+            const elemType = typeArgs[0] || ({ getFlags : () => TypeFlags.Any } as any );
             const itemVar = `item${sfx}`;
             const elemCode = buildQuerySerializer( elemType, checker, ctx, itemVar, `(${prefixExpr}) + "[]"`, visited, hoisted, depth + 1, recDefs );
 
@@ -1226,11 +1252,9 @@ function buildQuerySerializer(
 
         if( symbolName === 'Map' || symbolName === 'ReadonlyMap' )
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( type as ts.TypeReference )
-                : ( type as ts.TypeReference ).typeArguments || [];
-            const keyType = typeArgs[0] || ({ getFlags : () => ts.TypeFlags.Any } as any );
-            const valueType = typeArgs[1] || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const typeArgs = getTypeArguments( checker, type );
+            const keyType = typeArgs[0] || ({ getFlags : () => TypeFlags.Any } as any );
+            const valueType = typeArgs[1] || ({ getFlags : () => TypeFlags.Any } as any );
             assertValidMapKeyType( keyType, checker );
             const mkVar = `__mk${sfx}`;
             const mvVar = `__mv${sfx}`;
@@ -1247,9 +1271,9 @@ function buildQuerySerializer(
             );
         }
 
-        if( typeof type.isUnion === 'function' && type.isUnion())
+        if( isUnionType( type ))
         {
-            const { hasUndefined, hasNull, nonNullish } = classifyNullableUnion( type.types );
+            const { hasUndefined, hasNull, nonNullish } = classifyNullableUnion( getUnionOrIntersectionTypes( type ));
 
             if( nonNullish.length === 1 && ( hasUndefined || hasNull ))
             {
@@ -1269,7 +1293,7 @@ function buildQuerySerializer(
             }
 
             const label = unionExpectedLabel( type, checker );
-            const tagged = tryTaggedUnionTypes( type.types, checker );
+            const tagged = tryTaggedUnionTypes( getUnionOrIntersectionTypes( type ), checker );
 
             if( tagged )
             {
@@ -1316,8 +1340,8 @@ function buildQuerySerializer(
             }
 
             const sortedTypes = unionResolution === 'declaration-order'
-                ? type.types.slice()
-                : sortUnionArmsBySpecificity( type.types, checker );
+                ? getUnionOrIntersectionTypes( type ).slice()
+                : sortUnionArmsBySpecificity( getUnionOrIntersectionTypes( type ), checker );
             const armFns = sortedTypes.map( arm =>
                 `() => { ${buildQuerySerializer( arm, checker, ctx, varName, prefixExpr, visited, hoisted, depth + 1, recDefs )} }`
             ).join( ', ' );

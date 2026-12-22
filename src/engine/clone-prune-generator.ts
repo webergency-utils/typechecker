@@ -1,4 +1,26 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ElementFlags,
+    TypeFlags,
+    getBooleanLiteralValue,
+    getCallSignatures,
+    getSourceFileOfNode,
+    getStringMappingTarget,
+    getTypeArguments,
+    getTypeFlags,
+    getTypeId,
+    getUnionOrIntersectionTypes,
+    isArrayType,
+    isDeclarationFile,
+    isExternalModule,
+    isIntersectionType,
+    isNumberLiteralType,
+    isStringLiteralType,
+    isTupleType,
+    isUnionType
+}
+    from '../ts-compat.js';
 import { resolveClassIdentity, type ICustomFunctionScope } from './customFns.js';
 import
 {
@@ -49,8 +71,7 @@ function resolveClassBinding( type: ts.Type, scope: ICustomFunctionScope ): Clas
 
     const decl = identity.declaration;
     const fromGlobal = decl !== undefined
-        && decl.getSourceFile().isDeclarationFile
-        && !ts.isExternalModule( decl.getSourceFile());
+        && isDeclarationFile( getSourceFileOfNode( decl )) && !isExternalModule( getSourceFileOfNode( decl ));
     const ctorExpr = ( fromGlobal || !decl )
         ? `( globalThis[${JSON.stringify( identity.name )}] )`
         : scope.bind( identity );
@@ -62,7 +83,7 @@ function unwrapTaggedBase( type: ts.Type, checker: ts.TypeChecker, scope: ICusto
 {
     let cur = type;
 
-    while( typeof cur.isIntersection === 'function' && cur.isIntersection())
+    while( isIntersectionType( cur ))
     {
         const peeled = peelTaggedIntersection( cur, checker, scope );
 
@@ -87,33 +108,33 @@ function isImmutableLeaf(
 
     seen.add( type );
     const walk = unwrapTaggedBase( type, checker, scope );
-    const flags = typeof walk.getFlags === 'function' ? walk.getFlags() : 0;
+    const flags = getTypeFlags( walk );
 
     if(
         flags & (
-            ts.TypeFlags.Never |
-            ts.TypeFlags.Undefined |
-            ts.TypeFlags.Void |
-            ts.TypeFlags.Null |
-            ts.TypeFlags.String |
-            ts.TypeFlags.Number |
-            ts.TypeFlags.Boolean |
-            ts.TypeFlags.BigInt |
-            ts.TypeFlags.ESSymbol |
-            ts.TypeFlags.UniqueESSymbol |
-            ts.TypeFlags.StringLiteral |
-            ts.TypeFlags.NumberLiteral |
-            ts.TypeFlags.BooleanLiteral |
-            ts.TypeFlags.BigIntLiteral |
-            ts.TypeFlags.TemplateLiteral |
-            ts.TypeFlags.StringMapping
+            TypeFlags.Never |
+            TypeFlags.Undefined |
+            TypeFlags.Void |
+            TypeFlags.Null |
+            TypeFlags.String |
+            TypeFlags.Number |
+            TypeFlags.Boolean |
+            TypeFlags.BigInt |
+            TypeFlags.ESSymbol |
+            TypeFlags.UniqueESSymbol |
+            TypeFlags.StringLiteral |
+            TypeFlags.NumberLiteral |
+            TypeFlags.BooleanLiteral |
+            TypeFlags.BigIntLiteral |
+            TypeFlags.TemplateLiteral |
+            TypeFlags.StringMapping
         )
     )
     {
         return true;
     }
 
-    if( typeof walk.getCallSignatures === 'function' && walk.getCallSignatures().length > 0 )
+    if( getCallSignatures( walk ).length > 0 )
     {
         return true;
     }
@@ -123,9 +144,9 @@ function isImmutableLeaf(
         return true;
     }
 
-    if( typeof walk.isUnion === 'function' && walk.isUnion())
+    if( isUnionType( walk ))
     {
-        return walk.types.every( arm => isImmutableLeaf( arm, checker, scope, seen ));
+        return getUnionOrIntersectionTypes( walk ).every( arm => isImmutableLeaf( arm, checker, scope, seen ));
     }
 
     return false;
@@ -147,9 +168,9 @@ function needsPrune(
 
     if( isImmutableLeaf( walk, checker, scope )){ return false }
 
-    const flags = typeof walk.getFlags === 'function' ? walk.getFlags() : 0;
+    const flags = getTypeFlags( walk );
 
-    if( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive ))
+    if( flags & ( TypeFlags.Any | TypeFlags.Unknown | TypeFlags.NonPrimitive ))
     {
         return false;
     }
@@ -171,17 +192,17 @@ function needsPrune(
 
     if( resolveClassIdentity( walk ) !== undefined ){ return false }
 
-    if( typeof walk.isUnion === 'function' && walk.isUnion())
+    if( isUnionType( walk ))
     {
-        return walk.types.some( arm => needsPrune( arm, checker, scope, seen ));
+        return getUnionOrIntersectionTypes( walk ).some( arm => needsPrune( arm, checker, scope, seen ));
     }
 
-    if( typeof walk.isIntersection === 'function' && walk.isIntersection())
+    if( isIntersectionType( walk ))
     {
-        return walk.types.some( arm => needsPrune( arm, checker, scope, seen ));
+        return getUnionOrIntersectionTypes( walk ).some( arm => needsPrune( arm, checker, scope, seen ));
     }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( walk ))
+    if( isTupleType( checker, walk ))
     {
         const { typeArgs, restType, suffixTypes } = inspectTupleType( walk, checker );
 
@@ -190,27 +211,23 @@ function needsPrune(
             || suffixTypes.some( t => needsPrune( t, checker, scope, seen ));
     }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( walk ))
+    if( isArrayType( checker, walk ))
     {
-        const elem = ( checker as any ).getTypeArguments?.( walk as ts.TypeReference )?.[0]
-            || ( walk as ts.TypeReference ).typeArguments?.[0];
+        const elem = getTypeArguments( checker, walk )[0];
 
         return elem ? needsPrune( elem, checker, scope, seen ) : false;
     }
 
     if( symName === 'Set' || symName === 'ReadonlySet' )
     {
-        const elem = ( checker as any ).getTypeArguments?.( walk as ts.TypeReference )?.[0]
-            || ( walk as ts.TypeReference ).typeArguments?.[0];
+        const elem = getTypeArguments( checker, walk )[0];
 
         return elem ? needsPrune( elem, checker, scope, seen ) : false;
     }
 
     if( symName === 'Map' || symName === 'ReadonlyMap' )
     {
-        const args = ( checker as any ).getTypeArguments?.( walk as ts.TypeReference )
-            || ( walk as ts.TypeReference ).typeArguments
-            || [];
+        const args = getTypeArguments( checker, walk );
 
         return Boolean(( args[0] && needsPrune( args[0], checker, scope, seen )) || ( args[1] && needsPrune( args[1], checker, scope, seen )));
     }
@@ -227,7 +244,7 @@ function buildMatchExpr(
     visited : Set<number> = new Set()
 ): string
 {
-    const typeId = ( type as any ).id;
+    const typeId = getTypeId( type );
 
     if( typeof typeId === 'number' )
     {
@@ -239,41 +256,41 @@ function buildMatchExpr(
     try
     {
         const walk = unwrapTaggedBase( type, checker, scope );
-        const flags = typeof walk.getFlags === 'function' ? walk.getFlags() : ts.TypeFlags.Any;
+        const flags = getTypeFlags( walk );
 
-        if( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown )){ return 'true' }
+        if( flags & ( TypeFlags.Any | TypeFlags.Unknown )){ return 'true' }
 
-        if( flags & ts.TypeFlags.Never ){ return 'false' }
+        if( flags & TypeFlags.Never ){ return 'false' }
 
-        if( flags & ts.TypeFlags.Null ){ return `( ${varExpr} === null )` }
+        if( flags & TypeFlags.Null ){ return `( ${varExpr} === null )` }
 
-        if( flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void )){ return `( ${varExpr} === undefined )` }
+        if( flags & ( TypeFlags.Undefined | TypeFlags.Void )){ return `( ${varExpr} === undefined )` }
 
-        if( typeof walk.isStringLiteral === 'function' && walk.isStringLiteral())
+        if( isStringLiteralType( walk ))
         {
-            return `( ${varExpr} === ${JSON.stringify( walk.value )} )`;
+            return `( ${varExpr} === ${JSON.stringify(( walk as any ).value )} )`;
         }
 
-        if( typeof walk.isNumberLiteral === 'function' && walk.isNumberLiteral())
+        if( isNumberLiteralType( walk ))
         {
-            return `( ${varExpr} === ${walk.value} )`;
+            return `( ${varExpr} === ${( walk as any ).value} )`;
         }
 
-        if( flags & ts.TypeFlags.BooleanLiteral )
+        if( flags & TypeFlags.BooleanLiteral )
         {
-            const expected = ( walk as any ).intrinsicName === 'true';
+            const expected = getBooleanLiteralValue( walk, checker ) === true;
 
             return `( ${varExpr} === ${expected} )`;
         }
 
-        if( flags & ts.TypeFlags.BigIntLiteral )
+        if( flags & TypeFlags.BigIntLiteral )
         {
             return `( ${varExpr} === ${bigIntLiteralText( walk )}n )`;
         }
 
-        if( flags & ts.TypeFlags.TemplateLiteral )
+        if( flags & TypeFlags.TemplateLiteral )
         {
-            const regexStr = buildTemplateLiteralRegex( walk as ts.TemplateLiteralType, true );
+            const regexStr = buildTemplateLiteralRegex( walk as ts.TemplateLiteralType, true, checker );
             const reVar = `__re_${hoisted.length}`;
             const reExpr = regexNeedsUnicodeFlag( regexStr )
                 ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
@@ -283,7 +300,7 @@ function buildMatchExpr(
             return `( typeof ${varExpr} === "string" && Boolean( ${reVar} ) && __tcRuntime.testRegex( ${reVar}, ${varExpr} ) )`;
         }
 
-        if( flags & ts.TypeFlags.StringMapping )
+        if( flags & TypeFlags.StringMapping )
         {
             const mapping = typeSymbolName( walk );
 
@@ -304,15 +321,15 @@ function buildMatchExpr(
             return `( typeof ${varExpr} === "string" )`;
         }
 
-        if( flags & ts.TypeFlags.String ){ return `( typeof ${varExpr} === "string" )` }
+        if( flags & TypeFlags.String ){ return `( typeof ${varExpr} === "string" )` }
 
-        if( flags & ts.TypeFlags.Number ){ return `( typeof ${varExpr} === "number" && Number.isFinite( ${varExpr} ) )` }
+        if( flags & TypeFlags.Number ){ return `( typeof ${varExpr} === "number" && Number.isFinite( ${varExpr} ) )` }
 
-        if( flags & ts.TypeFlags.Boolean ){ return `( typeof ${varExpr} === "boolean" )` }
+        if( flags & TypeFlags.Boolean ){ return `( typeof ${varExpr} === "boolean" )` }
 
-        if( flags & ts.TypeFlags.BigInt ){ return `( typeof ${varExpr} === "bigint" )` }
+        if( flags & TypeFlags.BigInt ){ return `( typeof ${varExpr} === "bigint" )` }
 
-        if( flags & ( ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol )){ return `( typeof ${varExpr} === "symbol" )` }
+        if( flags & ( TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol )){ return `( typeof ${varExpr} === "symbol" )` }
 
         if( isNativeEnumType( walk ))
         {
@@ -345,12 +362,12 @@ function buildMatchExpr(
 
         if( symName === 'Map' || symName === 'ReadonlyMap' ){ return `( ${varExpr} instanceof Map )` }
 
-        if( typeof walk.getCallSignatures === 'function' && walk.getCallSignatures().length > 0 )
+        if( getCallSignatures( walk ).length > 0 )
         {
             return `( typeof ${varExpr} === "function" )`;
         }
 
-        if( typeof checker.isTupleType === 'function' && checker.isTupleType( walk ))
+        if( isTupleType( checker, walk ))
         {
             const { typeArgs, elementFlags, hasRest, fixedCount, minItems } = inspectTupleType( walk, checker );
             const conds: string[] = [ `Array.isArray( ${varExpr} )`, `${varExpr}.length >= ${minItems}` ];
@@ -362,7 +379,7 @@ function buildMatchExpr(
 
             for( let i = 0; i < fixedCount; i++ )
             {
-                const isOpt = ( elementFlags[i] & ts.ElementFlags.Optional ) !== 0;
+                const isOpt = ( elementFlags[i] & ElementFlags.Optional ) !== 0;
                 const elemT = isOpt ? stripUndefinedFromUnion( typeArgs[i]) : typeArgs[i];
                 const elemMatch = buildMatchExpr( elemT, checker, `${varExpr}[${i}]`, scope, hoisted, visited );
 
@@ -379,10 +396,9 @@ function buildMatchExpr(
             return `( ${conds.join( ' && ' )} )`;
         }
 
-        if( typeof checker.isArrayType === 'function' && checker.isArrayType( walk ))
+        if( isArrayType( checker, walk ))
         {
-            const elem = ( checker as any ).getTypeArguments?.( walk as ts.TypeReference )?.[0]
-                || ( walk as ts.TypeReference ).typeArguments?.[0];
+            const elem = getTypeArguments( checker, walk )[0];
 
             if( !elem ){ return `Array.isArray( ${varExpr} )` }
 
@@ -391,21 +407,21 @@ function buildMatchExpr(
             return `( Array.isArray( ${varExpr} ) && ( ${varExpr}.length === 0 || ${firstMatch} ) )`;
         }
 
-        if( typeof walk.isUnion === 'function' && walk.isUnion())
+        if( isUnionType( walk ))
         {
-            return `( ${walk.types.map( arm => buildMatchExpr( arm, checker, varExpr, scope, hoisted, visited )).join( ' || ' )} )`;
+            return `( ${getUnionOrIntersectionTypes( walk ).map( arm => buildMatchExpr( arm, checker, varExpr, scope, hoisted, visited )).join( ' || ' )} )`;
         }
 
-        if( typeof walk.isIntersection === 'function' && walk.isIntersection())
+        if( isIntersectionType( walk ))
         {
-            const merged = tryMergeObjectTypes( walk.types, checker, walk );
+            const merged = tryMergeObjectTypes( getUnionOrIntersectionTypes( walk ), checker, walk );
 
             if( merged )
             {
                 return buildObjectMatchExpr( merged.props, checker, varExpr, scope, hoisted, visited );
             }
 
-            return `( ${walk.types.filter( t => !isConstraintOnlyType( t, checker ) && !isBrandOnlyType( t, checker )).map( arm => buildMatchExpr( arm, checker, varExpr, scope, hoisted, visited )).join( ' && ' )} )`;
+            return `( ${getUnionOrIntersectionTypes( walk ).filter( t => !isConstraintOnlyType( t, checker ) && !isBrandOnlyType( t, checker )).map( arm => buildMatchExpr( arm, checker, varExpr, scope, hoisted, visited )).join( ' && ' )} )`;
         }
 
         const cls = resolveClassBinding( walk, scope );
@@ -415,7 +431,7 @@ function buildMatchExpr(
             return `( ${varExpr} instanceof ${cls.ctorExpr} )`;
         }
 
-        if( flags & ts.TypeFlags.NonPrimitive )
+        if( flags & TypeFlags.NonPrimitive )
         {
             return `( ${varExpr} !== null && typeof ${varExpr} === "object" )`;
         }
@@ -464,18 +480,18 @@ function extractArmScoreKeys( type: ts.Type, checker: ts.TypeChecker, scope: ICu
 {
     const walk = unwrapTaggedBase( type, checker, scope );
 
-    if( typeof walk.isIntersection === 'function' && walk.isIntersection())
+    if( isIntersectionType( walk ))
     {
-        const merged = tryMergeObjectTypes( walk.types, checker, walk );
+        const merged = tryMergeObjectTypes( getUnionOrIntersectionTypes( walk ), checker, walk );
 
         return merged ? merged.props.map( p => p.name ) : undefined;
     }
 
-    const flags = typeof walk.getFlags === 'function' ? walk.getFlags() : 0;
+    const flags = getTypeFlags( walk );
 
-    if( !( flags & ts.TypeFlags.Object )){ return undefined }
+    if( !( flags & TypeFlags.Object )){ return undefined }
 
-    if( checker.isArrayType( walk ) || checker.isTupleType( walk )){ return undefined }
+    if( isArrayType( checker, walk ) || isTupleType( checker, walk )){ return undefined }
 
     const symName = typeSymbolName( walk );
 
@@ -520,7 +536,7 @@ function buildTransform(
         return varName;
     }
 
-    const typeId = ( type as any ).id;
+    const typeId = getTypeId( type );
 
     if( typeof typeId === 'number' )
     {
@@ -543,9 +559,9 @@ function buildTransform(
     try
     {
         const walk = unwrapTaggedBase( type, checker, scope );
-        const flags = typeof walk.getFlags === 'function' ? walk.getFlags() : ts.TypeFlags.Any;
+        const flags = getTypeFlags( walk );
 
-        if( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive ))
+        if( flags & ( TypeFlags.Any | TypeFlags.Unknown | TypeFlags.NonPrimitive ))
         {
             return mode === 'clone' ? `__tcRuntime.cloneAny( ${varName} )` : varName;
         }
@@ -594,16 +610,15 @@ function buildTransform(
                 : varName;
         }
 
-        if( typeof checker.isTupleType === 'function' && checker.isTupleType( walk ))
+        if( isTupleType( checker, walk ))
         {
             return buildTupleTransform( walk, checker, mode, varName, scope, visited, hoisted, recDefs );
         }
 
-        if( typeof checker.isArrayType === 'function' && checker.isArrayType( walk ))
+        if( isArrayType( checker, walk ))
         {
-            const elemType = ( checker as any ).getTypeArguments?.( walk as ts.TypeReference )?.[0]
-                || ( walk as ts.TypeReference ).typeArguments?.[0]
-                || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const elemType = getTypeArguments( checker, walk )[0]
+                || ({ getFlags : () => TypeFlags.Any } as any );
 
             if( mode === 'clone' )
             {
@@ -624,9 +639,8 @@ function buildTransform(
 
         if( symName === 'Set' || symName === 'ReadonlySet' )
         {
-            const elemType = ( checker as any ).getTypeArguments?.( walk as ts.TypeReference )?.[0]
-                || ( walk as ts.TypeReference ).typeArguments?.[0]
-                || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const elemType = getTypeArguments( checker, walk )[0]
+                || ({ getFlags : () => TypeFlags.Any } as any );
 
             if( mode === 'clone' )
             {
@@ -647,11 +661,9 @@ function buildTransform(
 
         if( symName === 'Map' || symName === 'ReadonlyMap' )
         {
-            const typeArgs = ( checker as any ).getTypeArguments?.( walk as ts.TypeReference )
-                || ( walk as ts.TypeReference ).typeArguments
-                || [];
-            const keyType = typeArgs[0] || ({ getFlags : () => ts.TypeFlags.Any } as any );
-            const valType = typeArgs[1] || ({ getFlags : () => ts.TypeFlags.Any } as any );
+            const typeArgs = getTypeArguments( checker, walk );
+            const keyType = typeArgs[0] || ({ getFlags : () => TypeFlags.Any } as any );
+            const valType = typeArgs[1] || ({ getFlags : () => TypeFlags.Any } as any );
 
             if( mode === 'clone' )
             {
@@ -674,21 +686,21 @@ function buildTransform(
             return `( function( m ){ if( m instanceof Map ){ for( const [ k, val ] of m.entries() ){ ${keyPrune}${valPrune}} } return m; })( ${varName} )`;
         }
 
-        if( typeof walk.isUnion === 'function' && walk.isUnion())
+        if( isUnionType( walk ))
         {
             return buildUnionTransform( walk, checker, mode, varName, scope, visited, hoisted, recDefs );
         }
 
-        if( typeof walk.isIntersection === 'function' && walk.isIntersection())
+        if( isIntersectionType( walk ))
         {
-            const merged = tryMergeObjectTypes( walk.types, checker, walk );
+            const merged = tryMergeObjectTypes( getUnionOrIntersectionTypes( walk ), checker, walk );
 
             if( merged )
             {
                 return buildObjectTransform( merged.props, merged.indexType, merged.patternIndexInfos, checker, mode, varName, scope, visited, hoisted, recDefs );
             }
 
-            const nonTag = walk.types.filter( t => !isConstraintOnlyType( t, checker ) && !isBrandOnlyType( t, checker ));
+            const nonTag = getUnionOrIntersectionTypes( walk ).filter( t => !isConstraintOnlyType( t, checker ) && !isBrandOnlyType( t, checker ));
 
             if( nonTag.length === 1 )
             {
@@ -778,7 +790,7 @@ function buildTupleTransform(
 
         for( let i = 0; i < fixedCount; i++ )
         {
-            const isOpt = ( elementFlags[i] & ts.ElementFlags.Optional ) !== 0;
+            const isOpt = ( elementFlags[i] & ElementFlags.Optional ) !== 0;
             const elemType = isOpt ? stripUndefinedFromUnion( typeArgs[i]) : typeArgs[i];
             const elemClone = buildTransform( elemType, checker, 'clone', `arr[${i}]`, scope, visited, hoisted, recDefs );
 
@@ -811,7 +823,7 @@ function buildTupleTransform(
 
     for( let i = 0; i < fixedCount; i++ )
     {
-        const isOpt = ( elementFlags[i] & ts.ElementFlags.Optional ) !== 0;
+        const isOpt = ( elementFlags[i] & ElementFlags.Optional ) !== 0;
         const elemType = isOpt ? stripUndefinedFromUnion( typeArgs[i]) : typeArgs[i];
 
         if( !needsPrune( elemType, checker, scope )){ continue }
@@ -840,7 +852,7 @@ function buildTupleTransform(
 }
 
 function buildUnionTransform(
-    type    : ts.UnionType,
+    type    : ts.Type,
     checker : ts.TypeChecker,
     mode    : Mode,
     varName : string,
@@ -850,7 +862,7 @@ function buildUnionTransform(
     recDefs : Map<number, RecDef>
 ): string
 {
-    const { hasUndefined, hasNull, nonNullish } = classifyNullableUnion( type.types );
+    const { hasUndefined, hasNull, nonNullish } = classifyNullableUnion( getUnionOrIntersectionTypes( type ));
 
     if( nonNullish.length === 1 && ( hasUndefined || hasNull ))
     {
@@ -869,7 +881,7 @@ function buildUnionTransform(
         return `( function( v ){ return v === null ? null : ${inner}; })( ${varName} )`;
     }
 
-    const tagged = tryTaggedUnionTypes( type.types, checker );
+    const tagged = tryTaggedUnionTypes( getUnionOrIntersectionTypes( type ), checker );
 
     if( tagged )
     {
@@ -902,7 +914,7 @@ function buildUnionTransform(
         return `( function( v ){ ${nullGuard}switch( ${discAccess} ){ ${cases} default: return v; } })( ${varName} )`;
     }
 
-    const sortedArms = sortUnionArmsBySpecificity( type.types, checker );
+    const sortedArms = sortUnionArmsBySpecificity( getUnionOrIntersectionTypes( type ), checker );
     const objectArmCount = sortedArms.filter( a => extractArmScoreKeys( a, checker, scope ) !== undefined ).length;
     const armSpecs = sortedArms.map( arm =>
     {

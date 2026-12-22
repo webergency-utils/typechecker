@@ -43,9 +43,9 @@ if (result.success) {
 
 ## Installation & Setup
 
-This package is a TypeScript compiler plugin (transformer). You must compile with a compiler patcher such as `ts-patch` so the transformer can hook into `tsc`.
+This package is a TypeScript compiler plugin (transformer) supporting **TypeScript 5.x, 6.x, and 7.1+** natively via `@webergency-utils/typechecker/ts-compat` (TypeScript `7.0.x` is unsupported). On TypeScript 5/6 you can compile with a compiler patcher such as `ts-patch` so the transformer can hook into `tsc`; on TypeScript 5/6/7.1+ you can use the built-in bundler plugins (`vite`, `rollup`, `webpack`, `esbuild`, `unplugin`) or invoke `@webergency-utils/typechecker/transformer` directly.
 
-**Requirements:** Node.js `>=22.0.0`. `typescript` `>=5.0.0` is an optional peer dependency (required for the AOT compiler transformer and language service plugin; not required for runtime-only `/runtime/*` or `validateSchema` consumers).
+**Requirements:** Node.js `>=22.0.0`. `typescript` (`>=5.0.0`, excluding `7.0.x`) is an optional peer dependency (required for the AOT compiler transformer and language service plugin; not required for runtime-only `/runtime/*` or `validateSchema` consumers). The classic `tsserver` language service plugin (`@webergency-utils/typechecker/plugin`) and `ts-patch` are TypeScript 5/6 only.
 
 There are **no runtime `dependencies`**—only the peer `typescript` and your build tooling.
 
@@ -172,8 +172,8 @@ graph TD
 
 ### External dependencies
 
-- **Optional peer:** `typescript` (`>=5.0.0`) — compiler API for the transformer and optional language service plugin (not required for runtime-only `/runtime/*` or `validateSchema` consumers).
-- **Build tooling:** `ts-patch` (for `tsc` builds) or `@webergency-utils/typechecker/unplugin` / `@webergency-utils/typechecker/vite` (for Vite, Rollup, Webpack, and esbuild).
+- **Optional peer:** `typescript` (`>=5.0.0`, supporting 5.x, 6.x, and 7.1+; `7.0.x` unsupported) — compiler API for the transformer and optional language service plugin (not required for runtime-only `/runtime/*` or `validateSchema` consumers).
+- **Build tooling:** `ts-patch` (for `tsc` builds on TypeScript 5/6) or `@webergency-utils/typechecker/unplugin` / `@webergency-utils/typechecker/vite` (for Vite, Rollup, Webpack, and esbuild on TypeScript 5/6/7.1+).
 - **Runtime dependencies:** none.
 
 ### Static Constraint Diagnostics & IDE Quick Fixes
@@ -226,9 +226,10 @@ type BadRange = number & constraint.Minimum<20> & constraint.Maximum<5>;
 - [`registerFormat`](src/index.ts) / [`unregisterFormat`](src/index.ts) / [`hasFormat`](src/index.ts) / [`clearCustomFormats`](src/index.ts): Runtime registry for custom `format` checks shared across ESM/CJS via `Symbol.for` (exported from `@webergency-utils/typechecker` and `/runtime/formats`).
 - [`toZodIssues`](src/index.ts) / [`toStandardSchemaIssues`](src/index.ts) / [`groupErrorsByPath`](src/index.ts) / [`formatValidationErrors`](src/index.ts): Transform, group, or format validation errors including nested union `issues` (exported from `@webergency-utils/typechecker`, `/runtime/errors`, and `/runtime/validators`).
 - [`ZodLikeError`](src/index.ts) / [`ParseError`](src/index.ts) / [`SerializationError`](src/index.ts): Runtime error classes with cross-ESM/CJS `instanceof` support (exported from `@webergency-utils/typechecker` as well as `/runtime/errors`, `/runtime/parse`, and `/runtime/serialize`).
-- [`@webergency-utils/typechecker/transformer`](src/transformer.ts): `ts-patch` transform entry for AOT rewrite.
+- [`@webergency-utils/typechecker/transformer`](src/transformer.ts): AOT transformer entry (`ts-patch` on TS 5/6, or direct `CompatProgram` / TS 7.1 `Program` invocation).
+- [`@webergency-utils/typechecker/ts-compat`](src/ts-compat.ts): Unified TypeScript 5/6 + 7.1+ compiler compatibility layer.
 - [`@webergency-utils/typechecker/unplugin`](src/unplugin.ts) / [`@webergency-utils/typechecker/vite`](src/vite.ts): Bundler plugin adapters for Vite (narrowed `./vite` subpath), Rollup (`./rollup`), Webpack (`./webpack`), and esbuild (`./esbuild`).
-- [`@webergency-utils/typechecker/plugin`](src/plugin.ts): Optional language-service plugin for IDE static constraint diagnostics.
+- [`@webergency-utils/typechecker/plugin`](src/plugin.ts): Optional language-service plugin for IDE static constraint diagnostics (TypeScript 5/6 only).
 
 ---
 

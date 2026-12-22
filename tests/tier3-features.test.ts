@@ -1,9 +1,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
-import ts from 'typescript';
-import { emitAndImport, compileAndTransform, getCachedCompilerHost } from './helpers/compile.js';
+import type ts from 'typescript';
+import
+{
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    getDefaultSession,
+    isTs7,
+    ts as rawTs
+}
+    from '../src/ts-compat.js';
+import { emitAndImport, compileAndTransform } from './helpers/compile.js';
 import pluginInit from '../src/plugin.js';
-import transformer from '../src/transformer.js';
+import { collectStaticConstraintDiagnostics } from '../src/transformer.js';
 import { createBundlerTransformer } from '../src/unplugin.js';
 import { validateSchema, compileSchema } from '../src/runtime/schema-compiler.js';
 import
@@ -298,21 +308,24 @@ describe( 'Tier 3 Features, Diagnostics Quick-Fixes, Fast-Path Guards, and Subpa
                 const badSecret: string & tag.Secret & constraint.MinLength<10, '{path} got {value}'> = 'my-secret';
             `;
             const virtualFiles = new Map<string, string>([[ tempFile, sourceCode ]]);
-            const opts: ts.CompilerOptions =
+            const opts: Record<string, any> =
             {
-                target           : ts.ScriptTarget.ES2022,
-                module           : ts.ModuleKind.NodeNext,
-                moduleResolution : ts.ModuleResolutionKind.NodeNext,
+                target           : ScriptTarget.ES2022,
+                module           : ModuleKind.NodeNext,
+                moduleResolution : ModuleResolutionKind.NodeNext,
                 skipLibCheck     : true,
                 strict           : true
             };
-            const host = getCachedCompilerHost( opts, virtualFiles );
-            const program = ts.createProgram([tempFile], opts, host );
+            const compatProg = getDefaultSession().createProgram({
+                rootNames       : [tempFile],
+                compilerOptions : opts,
+                files           : virtualFiles
+            });
+            const sf = compatProg.getSourceFile( tempFile )!;
 
             // Act
-            transformer( program );
-            const sf = program.getSourceFile( tempFile )!;
-            const diags = program.getSemanticDiagnostics( sf ).filter( d => d.source === 'webergency-typechecker' );
+            const diags = collectStaticConstraintDiagnostics( sf, compatProg.checker ).filter( d => d.source === 'webergency-typechecker' );
+            compatProg.dispose();
             const codes = diags.map( d => d.code );
             const msgs = diags.map( d => String( d.messageText ));
 
@@ -324,7 +337,7 @@ describe( 'Tier 3 Features, Diagnostics Quick-Fixes, Fast-Path Guards, and Subpa
             expect( msgs.some( m => m.includes( 'my-secret' ))).toBe( false );
         });
 
-        it( 'provides LSP getCodeFixesAtPosition quick fixes for 90002 bound swaps, 90001 literal clamping, and all plugin guard seams', () =>
+        it.skipIf( isTs7 )( 'provides LSP getCodeFixesAtPosition quick fixes for 90002 bound swaps, 90001 literal clamping, and all plugin guard seams', () =>
         {
             // Arrange
             const tempFile = path.resolve( './temp_tier3_plugin_fixes.ts' );
@@ -335,16 +348,20 @@ describe( 'Tier 3 Features, Diagnostics Quick-Fixes, Fast-Path Guards, and Subpa
                 'const okVal = 42;'
             ].join( '\n' );
             const virtualFiles = new Map<string, string>([[ tempFile, sourceCode ]]);
-            const opts: ts.CompilerOptions =
+            const opts: Record<string, any> =
             {
-                target           : ts.ScriptTarget.ES2022,
-                module           : ts.ModuleKind.NodeNext,
-                moduleResolution : ts.ModuleResolutionKind.NodeNext,
+                target           : ScriptTarget.ES2022,
+                module           : ModuleKind.NodeNext,
+                moduleResolution : ModuleResolutionKind.NodeNext,
                 skipLibCheck     : true,
                 strict           : true
             };
-            const host = getCachedCompilerHost( opts, virtualFiles );
-            const program = ts.createProgram([tempFile], opts, host );
+            const compatProg = getDefaultSession().createProgram({
+                rootNames       : [tempFile],
+                compilerOptions : opts,
+                files           : virtualFiles
+            });
+            const program = compatProg.program;
 
             const baseFix: ts.CodeFixAction =
             {
@@ -372,7 +389,7 @@ describe( 'Tier 3 Features, Diagnostics Quick-Fixes, Fast-Path Guards, and Subpa
                     getCodeFixesAtPosition : () => [baseFix]
                 } as unknown as ts.LanguageService;
 
-            const factory = pluginInit({ typescript : ts });
+            const factory = pluginInit({ typescript : rawTs as typeof ts });
             const proxyWithBase = factory.create({ languageService : mockLsWithBase } as ts.server.PluginCreateInfo );
             const proxyWithoutBase = factory.create({ languageService : mockLsWithoutCodeFixes } as ts.server.PluginCreateInfo );
             const proxyNoProgram = factory.create({ languageService : mockLsNoProgram } as ts.server.PluginCreateInfo );

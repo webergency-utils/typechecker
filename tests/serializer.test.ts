@@ -15,7 +15,8 @@ import { generateSerializerCode } from '../src/engine/serializer-generator.js';
 import { compileAndTransform, emitAndImport } from './helpers/compile.js';
 import { serializer, stringify } from '../src/index.js';
 import { buildSerializer } from '../src/transformer.js';
-import ts from 'typescript';
+import type ts from 'typescript';
+import { TypeFlags, isIdentifier } from '../src/ts-compat.js';
 
 describe( 'Serializer & Stringify', () =>
 {
@@ -224,7 +225,7 @@ describe( 'Serializer & Stringify', () =>
             const checker: any =
             {
                 isArrayType       : () => isArray,
-                getTypeArguments  : () => [{ getFlags : () => ts.TypeFlags.Number, isUnion : () => false }],
+                getTypeArguments  : () => [{ getFlags : () => TypeFlags.Number, isUnion : () => false }],
                 getPropertyOfType : () => ({ flags : 0 })
             };
 
@@ -233,7 +234,7 @@ describe( 'Serializer & Stringify', () =>
 
         it( 'emits serializeAny for any and unknown', () =>
         {
-            for( const flag of [ ts.TypeFlags.Any, ts.TypeFlags.Unknown ])
+            for( const flag of [ TypeFlags.Any, TypeFlags.Unknown ])
             {
                 const dummyType: any = { getFlags : () => flag, isUnion : () => false };
                 const code = generateSerializerCode( dummyType, {} as any );
@@ -242,7 +243,7 @@ describe( 'Serializer & Stringify', () =>
                 expect( code ).not.toContain( 'Type<Object>' );
             }
 
-            const anyType: any = { getFlags : () => ts.TypeFlags.Any, isUnion : () => false };
+            const anyType: any = { getFlags : () => TypeFlags.Any, isUnion : () => false };
             const query = generateSerializerCode( anyType, {} as any, { format : 'query' });
 
             expect( query ).toContain( '__tcRuntime.appendQueryAny' );
@@ -250,19 +251,19 @@ describe( 'Serializer & Stringify', () =>
 
         it( 'emits string / number / array serializers', () =>
         {
-            expect( generateSerializerCode( createDummyTypeChecker( ts.TypeFlags.String ).dummyType, createDummyTypeChecker( ts.TypeFlags.String ).checker ))
+            expect( generateSerializerCode( createDummyTypeChecker( TypeFlags.String ).dummyType, createDummyTypeChecker( TypeFlags.String ).checker ))
                 .toContain( '__tcRuntime.serializeString' );
 
-            const { dummyType : numType, checker : numChecker } = createDummyTypeChecker( ts.TypeFlags.Number );
+            const { dummyType : numType, checker : numChecker } = createDummyTypeChecker( TypeFlags.Number );
             expect( generateSerializerCode( numType, numChecker )).toContain( "typeof __sv === 'number'" );
 
-            const { dummyType : arrType, checker : arrChecker } = createDummyTypeChecker( ts.TypeFlags.Object, true );
+            const { dummyType : arrType, checker : arrChecker } = createDummyTypeChecker( TypeFlags.Object, true );
             expect( generateSerializerCode( arrType, arrChecker )).toContain( '__tcRuntime.serializeArray' );
         });
 
         it( 'emits strict and relaxed extra-property handling', () =>
         {
-            const { dummyType, checker } = createDummyTypeChecker( ts.TypeFlags.Object, false, false, true );
+            const { dummyType, checker } = createDummyTypeChecker( TypeFlags.Object, false, false, true );
 
             expect( generateSerializerCode( dummyType, checker, { mode : 'strict' }))
                 .toContain( 'PropertyNotAllowed<' );
@@ -272,13 +273,13 @@ describe( 'Serializer & Stringify', () =>
 
         it( 'buildSerializer caches by type + mode + format', () =>
         {
-            const dummyType: any = { getFlags : () => ts.TypeFlags.String };
+            const dummyType: any = { getFlags : () => TypeFlags.String };
             const map = new Map<string, ts.Expression>();
             const ref = buildSerializer( dummyType, {} as any, map, 'hash_ser', { mode : 'strip', format : 'json' });
 
             expect( ref ).toBeDefined();
             expect( map.has( 'hash_ser_strip_json' )).toBe( true );
-            expect( ts.isIdentifier( ref ) && ref.text ).toBe( '__ser_hash_ser_strip_json' );
+            expect( isIdentifier( ref ) && ref.text ).toBe( '__ser_hash_ser_strip_json' );
         });
     });
 

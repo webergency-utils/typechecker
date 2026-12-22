@@ -1,44 +1,52 @@
 import { describe, it, expect } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    getDefaultSession,
+    getTypeFromTypeNode
+}
+    from '../src/ts-compat.js';
 import * as fs from 'fs';
 import * as path from 'path';
-import transformer from '../src/transformer.js';
+import { collectStaticConstraintDiagnostics } from '../src/transformer.js';
 import {
     extractStaticConstraints,
     evaluateStaticConstraints,
     tryGetConstantValue
 } from '../src/engine/staticAsserts.js';
 
-import { getCachedCompilerHost } from './helpers/compile.js';
 
 describe( 'Static constraint diagnostics', () => 
 {
     let tempCounter = 0;
 
-    function diagnosticsFor( sourceCode: string ): ts.Diagnostic[] 
+    function diagnosticsFor( sourceCode: string ): ts.Diagnostic[]
     {
         const tempFile = path.resolve( `./temp_static_assert_${process.pid}_${++tempCounter}.ts` );
         const virtualFiles = new Map<string, string>();
         virtualFiles.set( tempFile, sourceCode );
 
         const opts = {
-            target           : ts.ScriptTarget.ES2022,
-            module           : ts.ModuleKind.NodeNext,
-            moduleResolution : ts.ModuleResolutionKind.NodeNext,
+            target           : ScriptTarget.ES2022,
+            module           : ModuleKind.NodeNext,
+            moduleResolution : ModuleResolutionKind.NodeNext,
             skipLibCheck     : true,
             strict           : true
         };
 
-        const host = getCachedCompilerHost( opts, virtualFiles );
-        const program = ts.createProgram([tempFile], opts, host );
-
-        transformer( program );
-
-        const sourceFile = program.getSourceFile( tempFile );
+        const compatProg = getDefaultSession().createProgram({
+            rootNames       : [tempFile],
+            compilerOptions : opts,
+            files           : virtualFiles
+        });
+        const sourceFile = compatProg.getSourceFile( tempFile );
 
         if( !sourceFile ){ throw new Error( 'Could not load source file' ) }
 
-        return program.getSemanticDiagnostics( sourceFile ).filter( d => d.source === 'webergency-typechecker' );
+        return collectStaticConstraintDiagnostics( sourceFile, compatProg.checker ).filter( d => d.source === 'webergency-typechecker' );
     }
 
     function messages( diags: ts.Diagnostic[]): string[] 
@@ -413,10 +421,12 @@ describe( 'Static constraint diagnostics', () =>
         {
             const parse = ( code: string ) => 
             {
-                const sf = ts.createSourceFile( 'x.ts', `const x = ${code};`, ts.ScriptTarget.ES2022, true );
-                const decl = ( sf.statements[0] as ts.VariableStatement ).declarationList.declarations[0];
+                const handle = getDefaultSession().createSourceFile( 'x.ts', `const x = ${code};`, ScriptTarget.ES2022 );
+                const decl = ( handle.sourceFile.statements[0] as ts.VariableStatement ).declarationList.declarations[0];
+                const res = tryGetConstantValue( decl.initializer! );
+                handle.dispose();
 
-                return tryGetConstantValue( decl.initializer! );
+                return res;
             };
 
             expect( parse( '42' )).toEqual({ kind : 'number', value : 42 });
@@ -435,11 +445,12 @@ describe( 'Static constraint diagnostics', () =>
         it( 'parses bigint literals and evaluates bigint multiples', () =>
         {
             // Arrange
-            const sourceFile = ts.createSourceFile( 'bigint.ts', 'const x = -6n;', ts.ScriptTarget.ES2022, true );
-            const declaration = ( sourceFile.statements[0] as ts.VariableStatement ).declarationList.declarations[0];
+            const handle = getDefaultSession().createSourceFile( 'bigint.ts', 'const x = -6n;', ScriptTarget.ES2022 );
+            const declaration = ( handle.sourceFile.statements[0] as ts.VariableStatement ).declarationList.declarations[0];
 
             // Act
             const constant = tryGetConstantValue( declaration.initializer! );
+            handle.dispose();
             const errors = evaluateStaticConstraints(
                 { kind : 'number', value : 7n },
                 [{ type : 'multipleOf', value : 3n }]
@@ -464,16 +475,19 @@ describe( 'Static constraint diagnostics', () =>
 
             try
             {
-                const program = ts.createProgram([fileName], { strict : true });
-                const checker = program.getTypeChecker();
-                const sourceFile = program.getSourceFile( fileName )!;
+                const compatProg = getDefaultSession().createProgram({ rootNames : [fileName], compilerOptions : { strict : true } });
+                const checker = compatProg.checker;
+                const sourceFile = compatProg.getSourceFile( fileName )!;
                 const declaration = sourceFile.statements[0] as ts.TypeAliasDeclaration;
 
                 // Act
-                const constraints = extractStaticConstraints( checker.getTypeFromTypeNode( declaration.type ), checker );
+                const constraints = extractStaticConstraints( getTypeFromTypeNode( checker, declaration.type ), checker );
+                compatProg.dispose();
 
-                // Assert
-                expect( constraints ).toContainEqual({ type : 'minLength', value : 3, message : 'too short' });
+                // Assert — union member ordering differs between TS 5/6 and TS 7.1 (tsgo)
+                expect( constraints ).toHaveLength( 1 );
+                expect( constraints[0]).toMatchObject({ type : 'minLength', value : 3 });
+                expect([ 'too short', 'alternate' ]).toContain( constraints[0].message );
             }
             finally
             {
@@ -517,15 +531,16 @@ describe( 'Static constraint diagnostics', () =>
 
             try
             {
-                const program = ts.createProgram([fileName], { strict : true });
-                const checker = program.getTypeChecker();
-                const sourceFile = program.getSourceFile( fileName )!;
+                const compatProg = getDefaultSession().createProgram({ rootNames : [fileName], compilerOptions : { strict : true } });
+                const checker = compatProg.checker;
+                const sourceFile = compatProg.getSourceFile( fileName )!;
                 const tagged = sourceFile.statements[0] as ts.TypeAliasDeclaration;
                 const flagged = sourceFile.statements[1] as ts.TypeAliasDeclaration;
 
                 // Act
-                const taggedConstraints = extractStaticConstraints( checker.getTypeFromTypeNode( tagged.type ), checker );
-                const flaggedConstraints = extractStaticConstraints( checker.getTypeFromTypeNode( flagged.type ), checker );
+                const taggedConstraints = extractStaticConstraints( getTypeFromTypeNode( checker, tagged.type ), checker );
+                const flaggedConstraints = extractStaticConstraints( getTypeFromTypeNode( checker, flagged.type ), checker );
+                compatProg.dispose();
 
                 // Assert
                 expect( taggedConstraints.some( c => c.message === 'too short' )).toBe( true );

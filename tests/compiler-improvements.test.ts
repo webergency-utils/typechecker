@@ -1,5 +1,17 @@
 import { describe, it, expect, afterAll } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    DiagnosticCategory,
+    ModuleKind,
+    ModuleResolutionKind,
+    NewLineKind,
+    ScriptTarget,
+    getDefaultSession,
+    isTs7,
+    ts as rawTs
+}
+    from '../src/ts-compat.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
@@ -63,24 +75,26 @@ function compileProject(
 {
     const { dir, entryPath } = createTempProject( files, label );
     const rootNames = Object.keys( files ).map( f => path.join( dir, f ));
-    const options: ts.CompilerOptions =
+    const session = getDefaultSession();
+    const options: Record<string, any> =
     {
-        target           : ts.ScriptTarget.ES2022,
-        module           : ts.ModuleKind.ESNext,
-        moduleResolution : ts.ModuleResolutionKind.Bundler,
+        target           : ScriptTarget.ES2022,
+        module           : ModuleKind.ESNext,
+        moduleResolution : ModuleResolutionKind.Bundler,
         strict           : true,
         esModuleInterop  : true,
         skipLibCheck     : true
     };
-    const program = ts.createProgram( rootNames, options );
-    const sf = program.getSourceFile( entryPath )!;
-    const result = ts.transform( sf, [ transformer( program, { skipDiagnostics : true }) ], options );
+    const compatProg = session.createProgram({ rootNames, compilerOptions : options });
+    const sf = compatProg.getSourceFile( entryPath )!;
+    const runTf = transformer( compatProg.program, { skipDiagnostics : true })( undefined );
+    const result = session.transformNodes([sf], runTf );
     const transformedSf = result.transformed[0] as ts.SourceFile;
-    const printer = ts.createPrinter({ newLine : ts.NewLineKind.LineFeed });
-    const printed = printer.printFile( transformedSf );
+    const printed = session.printFile( transformedSf, { newLine : NewLineKind.LineFeed });
     result.dispose();
+    compatProg.dispose();
 
-    const emitted = ts.transpileModule( printed, { compilerOptions : options, fileName : entryPath }).outputText;
+    const emitted = session.transpileModule( printed, { compilerOptions : options, fileName : entryPath }).outputText;
     const jsPath = path.join( dir, 'entry.mjs' );
     fs.writeFileSync( jsPath, rewriteRuntimeImportsToLocal( emitted ));
 
@@ -90,7 +104,7 @@ function compileProject(
         if( rel === 'entry.ts' ){ continue }
 
         const full = path.join( dir, rel );
-        const sibJs = ts.transpileModule( content, { compilerOptions : options, fileName : full }).outputText;
+        const sibJs = session.transpileModule( content, { compilerOptions : options, fileName : full }).outputText;
         const outJs = full.replace( /\.ts$/, '.js' );
         fs.writeFileSync( outJs, rewriteRuntimeImportsToLocal( sibJs ));
     }
@@ -361,11 +375,11 @@ describe( 'Compiler, Engine & Language Service Improvements', () =>
         }, 'deferred_index' )).toThrow( /deferred\/unresolved index \(keyof\) type/i );
     });
 
-    it( '6. Language service plugin uses modules.typescript and catches errors in getSemanticDiagnostics / getCodeFixesAtPosition', () =>
+    it.skipIf( isTs7 )( '6. Language service plugin uses modules.typescript and catches errors in getSemanticDiagnostics / getCodeFixesAtPosition', () =>
     {
         const customTs = {
-            ...ts,
-            DiagnosticCategory : { ...ts.DiagnosticCategory, Error : 99 as any }
+            ...( rawTs ?? {}),
+            DiagnosticCategory : { ...DiagnosticCategory, Error : 99 as any }
         };
         const baseDiag = { code : 1001, messageText : 'base-err', category : 1, file : undefined, start : 0, length : 1 } as any;
         const baseFix = { fixName : 'base-fix', description : 'Base', changes : [] } as any;
@@ -396,10 +410,10 @@ describe( 'Compiler, Engine & Language Service Improvements', () =>
             `
         }, 'plugin_cat' );
         const cleanPath = path.join( dir, 'clean.ts' );
-        const prog = ts.createProgram([ entryPath, cleanPath ], {
-            target           : ts.ScriptTarget.ES2022,
-            module           : ts.ModuleKind.ESNext,
-            moduleResolution : ts.ModuleResolutionKind.Bundler,
+        const prog = rawTs!.createProgram([ entryPath, cleanPath ], {
+            target           : ScriptTarget.ES2022,
+            module           : ModuleKind.ESNext,
+            moduleResolution : ModuleResolutionKind.Bundler,
             strict           : true,
             skipLibCheck     : true
         });
@@ -422,7 +436,7 @@ describe( 'Compiler, Engine & Language Service Improvements', () =>
         const fallbackProxy = fallbackPlugin.create({ languageService : realLs } as any );
         const fallbackDiags = fallbackProxy.getSemanticDiagnostics( entryPath );
         expect( fallbackDiags.length ).toBeGreaterThan( 0 );
-        expect( fallbackDiags[0].category ).toBe( ts.DiagnosticCategory.Error );
+        expect( fallbackDiags[0].category ).toBe( DiagnosticCategory.Error );
     });
 
     it( '7. Fixes duplicate bound contradictions and supports unary + literals in staticAsserts', () =>
@@ -454,11 +468,13 @@ describe( 'Compiler, Engine & Language Service Improvements', () =>
         expect( lenErrors.length ).toBeGreaterThan( 0 );
 
         // Unary + literals in tryGetConstantValue
-        const sf = ts.createSourceFile( 'u.ts', 'const a = +42; const b = +3.5; const c = +-7;', ts.ScriptTarget.Latest );
-        const stmts = sf.statements as unknown as ts.VariableStatement[];
+        const session = getDefaultSession();
+        const sfHandle = session.createSourceFile( 'u.ts', 'const a = +42; const b = +3.5; const c = +-7;', ScriptTarget.Latest );
+        const stmts = sfHandle.sourceFile.statements as unknown as ts.VariableStatement[];
         expect( tryGetConstantValue( stmts[0].declarationList.declarations[0].initializer! )).toEqual({ kind : 'number', value : 42 });
         expect( tryGetConstantValue( stmts[1].declarationList.declarations[0].initializer! )).toEqual({ kind : 'number', value : 3.5 });
         expect( tryGetConstantValue( stmts[2].declarationList.declarations[0].initializer! )).toEqual({ kind : 'number', value : -7 });
+        sfHandle.dispose();
 
         // End-to-end static diagnostic with unary + literal
         const { entryPath } = createTempProject({
@@ -467,14 +483,18 @@ describe( 'Compiler, Engine & Language Service Improvements', () =>
                 export const x: number & constraint.Maximum<3> = +5;
             `
         }, 'unary_plus_diag' );
-        const prog = ts.createProgram([entryPath], {
-            target           : ts.ScriptTarget.ES2022,
-            module           : ts.ModuleKind.ESNext,
-            moduleResolution : ts.ModuleResolutionKind.Bundler,
-            strict           : true,
-            skipLibCheck     : true
+        const compatProg = session.createProgram({
+            rootNames       : [entryPath],
+            compilerOptions : {
+                target           : ScriptTarget.ES2022,
+                module           : ModuleKind.ESNext,
+                moduleResolution : ModuleResolutionKind.Bundler,
+                strict           : true,
+                skipLibCheck     : true
+            }
         });
-        const diags = collectStaticConstraintDiagnostics( prog.getSourceFile( entryPath )!, prog.getTypeChecker());
+        const diags = collectStaticConstraintDiagnostics( compatProg.getSourceFile( entryPath )!, compatProg.checker );
+        compatProg.dispose();
         expect( diags.some( d => String( d.messageText ).includes( 'Maximum<3>' ))).toBe( true );
     });
 

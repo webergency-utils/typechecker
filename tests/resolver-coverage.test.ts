@@ -1,38 +1,39 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ScriptTarget,
+    getDefaultSession,
+    getTypeFromTypeNode,
+    isTypeAliasDeclaration
+}
+    from '../src/ts-compat.js';
 import { buildJsonSchema, buildValidator, generateHash } from '../src/engine/resolver.js';
 
 function typesFrom( sourceText: string ): { checker : ts.TypeChecker, sourceFile : ts.SourceFile }
 {
     const fileName = '/virtual/resolver-coverage.ts';
-    const sourceFile = ts.createSourceFile( fileName, sourceText, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS );
-    const baseHost = ts.createCompilerHost({ target : ts.ScriptTarget.ES2022 });
-    const host: ts.CompilerHost =
-    {
-        ...baseHost,
-        getSourceFile : ( name, languageVersion, onError, shouldCreateNewSourceFile ) =>
-            name === fileName ? sourceFile : baseHost.getSourceFile( name, languageVersion, onError, shouldCreateNewSourceFile ),
-        fileExists : ( name ) => name === fileName || baseHost.fileExists( name ),
-        readFile   : ( name ) => name === fileName ? sourceText : baseHost.readFile( name ),
-        writeFile  : () => undefined
-    };
-    const program = ts.createProgram([fileName], { target : ts.ScriptTarget.ES2022, strict : true }, host );
+    const compatProg = getDefaultSession().createProgram({
+        rootNames       : [fileName],
+        compilerOptions : { target : ScriptTarget.ES2022, strict : true },
+        files           : new Map([[ fileName, sourceText ]])
+    });
 
-    return { checker : program.getTypeChecker(), sourceFile };
+    return { checker : compatProg.checker, sourceFile : compatProg.getSourceFile( fileName ) };
 }
 
 function typeOfAlias( sourceFile: ts.SourceFile, checker: ts.TypeChecker, name: string ): ts.Type
 {
     const declaration = sourceFile.statements.find( statement =>
-        ts.isTypeAliasDeclaration( statement ) && statement.name.text === name
+        isTypeAliasDeclaration( statement ) && statement.name.text === name
     );
 
-    if( !declaration || !ts.isTypeAliasDeclaration( declaration ))
+    if( !declaration || !isTypeAliasDeclaration( declaration ))
     {
         throw new Error( `Missing type alias: ${name}` );
     }
 
-    return checker.getTypeFromTypeNode( declaration.type );
+    return getTypeFromTypeNode( checker, declaration.type );
 }
 
 describe( 'resolver coverage', () =>

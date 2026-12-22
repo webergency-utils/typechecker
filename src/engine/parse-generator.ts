@@ -1,4 +1,27 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ElementFlags,
+    IndexKind,
+    TypeFlags,
+    createSyntheticUnionType,
+    getBooleanLiteralValue,
+    getIndexInfoOfType,
+    getStringMappingTarget,
+    getSymbolName,
+    getTypeArguments,
+    getTypeFlags,
+    getTypeId,
+    getUnionOrIntersectionTypes,
+    isArrayType,
+    isIntersectionType,
+    isNumberLiteralType,
+    isStringLiteralType,
+    isTupleType,
+    isUnionType,
+    typeToString
+}
+    from '../ts-compat.js';
 import { ValidationMode, type CoercionKind, type UnionResolution } from '../runtime/validators.js';
 import { toHeaderKebabKey } from '../runtime/sources.js';
 import type { CasingFormat } from '../runtime/casing.js';
@@ -31,6 +54,7 @@ import
     resolveWirePropertyName,
     safePropAccess,
     stripUndefinedFromUnion,
+    tagSyntheticUnionLabel,
     TemplateIndexInfo,
     tryMergeObjectTypes,
     tryTaggedUnionTypes,
@@ -87,31 +111,30 @@ function typeContainsBigInt( type: ts.Type, checker: ts.TypeChecker, seen: Set<o
     if( seen.has( type )){ return false }
 
     seen.add( type );
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if( flags & ( ts.TypeFlags.BigInt | ts.TypeFlags.BigIntLiteral )){ return true }
+    if( flags & ( TypeFlags.BigInt | TypeFlags.BigIntLiteral )){ return true }
 
-    if( typeof type.isUnion === 'function' && type.isUnion())
+    if( isUnionType( type ))
     {
-        return type.types.some( t => typeContainsBigInt( t, checker, seen ));
+        return getUnionOrIntersectionTypes( type ).some( t => typeContainsBigInt( t, checker, seen ));
     }
 
-    if( typeof type.isIntersection === 'function' && type.isIntersection())
+    if( isIntersectionType( type ))
     {
-        return type.types.some( t => typeContainsBigInt( t, checker, seen ));
+        return getUnionOrIntersectionTypes( type ).some( t => typeContainsBigInt( t, checker, seen ));
     }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( type ))
+    if( isTupleType( checker, type ))
     {
         const { typeArgs } = inspectTupleType( type, checker );
 
         return typeArgs.some( t => typeContainsBigInt( t, checker, seen ));
     }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( type ))
+    if( isArrayType( checker, type ))
     {
-        const elem = ( checker as any ).getTypeArguments?.( type as ts.TypeReference )?.[0]
-            || ( type as ts.TypeReference ).typeArguments?.[0];
+        const elem = getTypeArguments( checker, type )[0];
 
         return elem ? typeContainsBigInt( elem, checker, seen ) : false;
     }
@@ -120,23 +143,20 @@ function typeContainsBigInt( type: ts.Type, checker: ts.TypeChecker, seen: Set<o
 
     if( symName === 'Set' || symName === 'ReadonlySet' )
     {
-        const elem = ( checker as any ).getTypeArguments?.( type as ts.TypeReference )?.[0]
-            || ( type as ts.TypeReference ).typeArguments?.[0];
+        const elem = getTypeArguments( checker, type )[0];
 
         return elem ? typeContainsBigInt( elem, checker, seen ) : false;
     }
 
     if( symName === 'Map' || symName === 'ReadonlyMap' )
     {
-        const args = ( checker as any ).getTypeArguments?.( type as ts.TypeReference )
-            || ( type as ts.TypeReference ).typeArguments
-            || [];
+        const args = getTypeArguments( checker, type );
 
         return args.some(( t: ts.Type ) => typeContainsBigInt( t, checker, seen ));
     }
 
     if(
-        ( flags & ts.TypeFlags.Object ) &&
+        ( flags & TypeFlags.Object ) &&
         symName !== 'Date' && symName !== 'URL' && symName !== 'RegExp' && symName !== 'Promise' &&
         symName !== 'File' && symName !== 'Blob' &&
         ( !symName || !BUFFER_LIKE.has( symName ))
@@ -151,11 +171,11 @@ function typeContainsBigInt( type: ts.Type, checker: ts.TypeChecker, seen: Set<o
 
         if( typeof checker.getIndexInfoOfType === 'function' )
         {
-            const strIdx = checker.getIndexInfoOfType( type, ts.IndexKind.String );
+            const strIdx = getIndexInfoOfType( checker, type, IndexKind.String );
 
             if( strIdx && typeContainsBigInt( strIdx.type, checker, seen )){ return true }
 
-            const numIdx = checker.getIndexInfoOfType( type, ts.IndexKind.Number );
+            const numIdx = getIndexInfoOfType( checker, type, IndexKind.Number );
 
             if( numIdx && typeContainsBigInt( numIdx.type, checker, seen )){ return true }
         }
@@ -166,9 +186,9 @@ function typeContainsBigInt( type: ts.Type, checker: ts.TypeChecker, seen: Set<o
 
 function isTopType( type: ts.Type ): boolean
 {
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    return ( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown )) !== 0;
+    return ( flags & ( TypeFlags.Any | TypeFlags.Unknown )) !== 0;
 }
 
 /**
@@ -180,7 +200,7 @@ function isStringSourceCompatible( type: ts.Type, checker: ts.TypeChecker, scope
     let walk = type;
     let hasSplit = false;
 
-    if( typeof walk.isIntersection === 'function' && walk.isIntersection())
+    if( isIntersectionType( walk ))
     {
         const peeled = peelTaggedIntersection( walk, checker, scope );
 
@@ -193,10 +213,9 @@ function isStringSourceCompatible( type: ts.Type, checker: ts.TypeChecker, scope
 
     if( hasSplit )
     {
-        if( typeof checker.isArrayType === 'function' && checker.isArrayType( walk ))
+        if( isArrayType( checker, walk ))
         {
-            const elem = ( checker as any ).getTypeArguments?.( walk as ts.TypeReference )?.[0]
-                || ( walk as ts.TypeReference ).typeArguments?.[0];
+            const elem = getTypeArguments( checker, walk )[0];
 
             return elem ? isStringSourceCompatible( elem, checker, scope ) : false;
         }
@@ -205,47 +224,46 @@ function isStringSourceCompatible( type: ts.Type, checker: ts.TypeChecker, scope
 
         if( splitSym === 'Set' || splitSym === 'ReadonlySet' )
         {
-            const elem = ( checker as any ).getTypeArguments?.( walk as ts.TypeReference )?.[0]
-                || ( walk as ts.TypeReference ).typeArguments?.[0];
+            const elem = getTypeArguments( checker, walk )[0];
 
             return elem ? isStringSourceCompatible( elem, checker, scope ) : false;
         }
     }
 
-    if( typeof walk.isUnion === 'function' && walk.isUnion())
+    if( isUnionType( walk ))
     {
-        return walk.types.every( arm => isStringSourceCompatible( arm, checker, scope ));
+        return getUnionOrIntersectionTypes( walk ).every( arm => isStringSourceCompatible( arm, checker, scope ));
     }
 
-    const flags = typeof walk.getFlags === 'function' ? walk.getFlags() : ts.TypeFlags.Any;
+    const flags = getTypeFlags( walk );
 
-    if( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never ))
+    if( flags & ( TypeFlags.Any | TypeFlags.Unknown | TypeFlags.Never ))
     {
         return false;
     }
 
-    if( flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null ))
+    if( flags & ( TypeFlags.Undefined | TypeFlags.Void | TypeFlags.Null ))
     {
         return true;
     }
 
-    if( typeof walk.isStringLiteral === 'function' && walk.isStringLiteral()){ return true }
+    if( isStringLiteralType( walk )){ return true }
 
-    if( typeof walk.isNumberLiteral === 'function' && walk.isNumberLiteral()){ return true }
+    if( isNumberLiteralType( walk )){ return true }
 
-    if( flags & ts.TypeFlags.BooleanLiteral ){ return true }
+    if( flags & TypeFlags.BooleanLiteral ){ return true }
 
-    if( flags & ts.TypeFlags.BigIntLiteral ){ return true }
+    if( flags & TypeFlags.BigIntLiteral ){ return true }
 
-    if( flags & ( ts.TypeFlags.String | ts.TypeFlags.StringMapping )){ return true }
+    if( flags & ( TypeFlags.String | TypeFlags.StringMapping )){ return true }
 
-    if( flags & ts.TypeFlags.Number ){ return true }
+    if( flags & TypeFlags.Number ){ return true }
 
-    if( flags & ts.TypeFlags.Boolean ){ return true }
+    if( flags & TypeFlags.Boolean ){ return true }
 
-    if( flags & ts.TypeFlags.BigInt ){ return true }
+    if( flags & TypeFlags.BigInt ){ return true }
 
-    if( flags & ts.TypeFlags.TemplateLiteral ){ return true }
+    if( flags & TypeFlags.TemplateLiteral ){ return true }
 
     if( isNativeEnumType( walk ))
     {
@@ -258,9 +276,9 @@ function isStringSourceCompatible( type: ts.Type, checker: ts.TypeChecker, scope
 
     if( symbolName === 'Date' || symbolName === 'URL' || symbolName === 'RegExp' ){ return true }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( walk )){ return false }
+    if( isArrayType( checker, walk )){ return false }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( walk )){ return false }
+    if( isTupleType( checker, walk )){ return false }
 
     if( symbolName === 'Set' || symbolName === 'ReadonlySet' || symbolName === 'Map' || symbolName === 'ReadonlyMap' ){ return false }
 
@@ -278,7 +296,7 @@ function assertStringSourceCompatible( type: ts.Type, checker: ts.TypeChecker, s
 
     try
     {
-        label = checker.typeToString( type );
+        label = typeToString( checker, type );
     }
     catch
     { /* ignore */ }
@@ -302,27 +320,27 @@ function joinPath( pathExpr: string, segment: string ): string
 
 function coercionKindOf( type: ts.Type, checker: ts.TypeChecker ): CoercionKind
 {
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown )){ return 'Object' }
+    if( flags & ( TypeFlags.Any | TypeFlags.Unknown )){ return 'Object' }
 
-    if( flags & ( ts.TypeFlags.String | ts.TypeFlags.TemplateLiteral | ts.TypeFlags.StringMapping )){ return 'string' }
+    if( flags & ( TypeFlags.String | TypeFlags.TemplateLiteral | TypeFlags.StringMapping )){ return 'string' }
 
-    if( flags & ts.TypeFlags.Number ){ return 'number' }
+    if( flags & TypeFlags.Number ){ return 'number' }
 
-    if( flags & ts.TypeFlags.BigIntLiteral ){ return 'literal' }
+    if( flags & TypeFlags.BigIntLiteral ){ return 'literal' }
 
-    if( flags & ts.TypeFlags.BigInt ){ return 'bigint' }
+    if( flags & TypeFlags.BigInt ){ return 'bigint' }
 
-    if( flags & ts.TypeFlags.Boolean || flags & ts.TypeFlags.BooleanLiteral ){ return 'boolean' }
+    if( flags & TypeFlags.Boolean || flags & TypeFlags.BooleanLiteral ){ return 'boolean' }
 
-    if( flags & ts.TypeFlags.Null ){ return 'null' }
+    if( flags & TypeFlags.Null ){ return 'null' }
 
-    if( flags & ts.TypeFlags.Undefined || flags & ts.TypeFlags.Void ){ return 'undefined' }
+    if( flags & TypeFlags.Undefined || flags & TypeFlags.Void ){ return 'undefined' }
 
-    if( typeof type.isStringLiteral === 'function' && type.isStringLiteral()){ return 'literal' }
+    if( isStringLiteralType( type )){ return 'literal' }
 
-    if( typeof type.isNumberLiteral === 'function' && type.isNumberLiteral()){ return 'literal' }
+    if( isNumberLiteralType( type )){ return 'literal' }
 
     const name = typeSymbolName( type );
 
@@ -340,20 +358,20 @@ function coercionKindOf( type: ts.Type, checker: ts.TypeChecker ): CoercionKind
 
     if( isNativeEnumType( type )){ return 'literal' }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( type )){ return 'Array' }
+    if( isArrayType( checker, type )){ return 'Array' }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( type )){ return 'tuple' }
+    if( isTupleType( checker, type )){ return 'tuple' }
 
     return 'Object';
 }
 
 function shouldApplyParseTransform( type: ts.Type, checker: ts.TypeChecker ): boolean
 {
-    if( typeof type.isUnion === 'function' && type.isUnion()){ return false }
+    if( isUnionType( type )){ return false }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( type )){ return false }
+    if( isArrayType( checker, type )){ return false }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( type )){ return false }
+    if( isTupleType( checker, type )){ return false }
 
     const kind = coercionKindOf( type, checker );
 
@@ -364,9 +382,9 @@ function shouldApplyParseTransform( type: ts.Type, checker: ts.TypeChecker ): bo
 
     if( kind === 'Object' )
     {
-        const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+        const flags = getTypeFlags( type );
 
-        return !!( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown ));
+        return !!( flags & ( TypeFlags.Any | TypeFlags.Unknown ));
     }
 
     return true;
@@ -667,7 +685,7 @@ function buildValidation(
 {
     assertNotTypeParameter( type );
 
-    const typeId = ( type as any ).id;
+    const typeId = getTypeId( type );
 
     if( typeof typeId === 'number' )
     {
@@ -697,7 +715,7 @@ function buildValidation(
         let constraints: ParsedConstraint[] = [];
         let walkType = type;
 
-        if( typeof type.isIntersection === 'function' && type.isIntersection())
+        if( isIntersectionType( type ))
         {
             const peeled = peelTaggedIntersection( type, checker, scope );
 
@@ -706,9 +724,9 @@ function buildValidation(
                 constraints = peeled.constraints;
                 walkType = peeled.base;
 
-                if( typeof walkType.isIntersection === 'function' && walkType.isIntersection())
+                if( isIntersectionType( walkType ))
                 {
-                    const inner = tryMergeObjectTypes( walkType.types, checker, walkType );
+                    const inner = tryMergeObjectTypes( getUnionOrIntersectionTypes( walkType ), checker, walkType );
 
                     if( inner )
                     {
@@ -738,7 +756,7 @@ function buildValidation(
             }
             else
             {
-                const merged = tryMergeObjectTypes( type.types, checker, type );
+                const merged = tryMergeObjectTypes( getUnionOrIntersectionTypes( type ), checker, type );
 
                 if( merged )
                 {
@@ -777,13 +795,13 @@ function buildValidation(
             }
         }
 
-        const isUnionWalk = typeof walkType.isUnion === 'function' && walkType.isUnion();
+        const isUnionWalk = isUnionType( walkType );
 
         if( constraints.length === 0 && !isUnionWalk )
         {
             const rawProps = getTypeProps( walkType, checker );
 
-            if( rawProps.some( p => isTagKey( p.getName())))
+            if( rawProps.some( p => isTagKey( getSymbolName( p ))))
             {
                 constraints = collectConstraintsFromProps( rawProps, checker, scope );
             }
@@ -858,39 +876,39 @@ function buildValidationCore(
     parentRef?      : ParentRef
 ): string
 {
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : ts.TypeFlags.Any;
+    const flags = getTypeFlags( type );
     const p = pathExpr || '""';
 
-    if( flags & ts.TypeFlags.Never )
+    if( flags & TypeFlags.Never )
     {
         return `( function( v, path ){ throw new __tcRuntime.ParseError( path, "Type<never>" ); })( ${varName}, ${p} )`;
     }
 
     // Match validators.any — accept and return the value as-is (still behind the json/query preamble).
-    if( flags & ts.TypeFlags.Any || flags & ts.TypeFlags.Unknown )
+    if( flags & TypeFlags.Any || flags & TypeFlags.Unknown )
     {
         return varName;
     }
 
-    if( flags & ts.TypeFlags.NonPrimitive )
+    if( flags & TypeFlags.NonPrimitive )
     {
         return `__tcRuntime.expectObject( ${varName}, ${p} )`;
     }
 
-    if( flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void ))
+    if( flags & ( TypeFlags.Undefined | TypeFlags.Void ))
     {
         return `( function( v, path ){ if( v !== undefined ){ throw new __tcRuntime.ParseError( path, "Type<undefined>" ); } return v; })( ${varName}, ${p} )`;
     }
 
-    if( flags & ts.TypeFlags.Null )
+    if( flags & TypeFlags.Null )
     {
         return `( function( v, path ){ if( v !== null ){ throw new __tcRuntime.ParseError( path, "Type<null>" ); } return v; })( ${varName}, ${p} )`;
     }
 
-    if( typeof type.isStringLiteral === 'function' && type.isStringLiteral())
+    if( isStringLiteralType( type ))
     {
-        const expected = JSON.stringify( type.value );
-        const litCode = `Literal<'${String( type.value ).replace( /\\/g, '\\\\' ).replace( /'/g, "\\'" )}'>`;
+        const expected = JSON.stringify(( type as any ).value );
+        const litCode = `Literal<'${String(( type as any ).value ).replace( /\\/g, '\\\\' ).replace( /'/g, "\\'" )}'>`;
 
         if( wantsQueryCoercion( from ))
         {
@@ -900,9 +918,9 @@ function buildValidationCore(
         return `( function( v, path ){ if( v !== ${expected} ){ throw new __tcRuntime.ParseError( path, ${JSON.stringify( litCode )} ); } return v; })( ${varName}, ${p} )`;
     }
 
-    if( typeof type.isNumberLiteral === 'function' && type.isNumberLiteral())
+    if( isNumberLiteralType( type ))
     {
-        const expected = type.value;
+        const expected = ( type as any ).value;
         const litCode = `Literal<${expected}>`;
 
         if( wantsQueryCoercion( from ))
@@ -913,9 +931,9 @@ function buildValidationCore(
         return `( function( v, path ){ if( v !== ${expected} ){ throw new __tcRuntime.ParseError( path, ${JSON.stringify( litCode )} ); } return v; })( ${varName}, ${p} )`;
     }
 
-    if( flags & ts.TypeFlags.BooleanLiteral )
+    if( flags & TypeFlags.BooleanLiteral )
     {
-        const expected = ( type as any ).intrinsicName === 'true';
+        const expected = getBooleanLiteralValue( type, checker ) === true;
         const litCode = `Literal<${expected}>`;
 
         if( wantsQueryCoercion( from ))
@@ -926,7 +944,7 @@ function buildValidationCore(
         return `( function( v, path ){ if( v !== ${expected} ){ throw new __tcRuntime.ParseError( path, ${JSON.stringify( litCode )} ); } return v; })( ${varName}, ${p} )`;
     }
 
-    if( flags & ts.TypeFlags.BigIntLiteral )
+    if( flags & TypeFlags.BigIntLiteral )
     {
         const lit = bigIntLiteralText( type );
         const litCode = `Literal<${lit}n>`;
@@ -935,14 +953,14 @@ function buildValidationCore(
         return `( function( v, path ){ const b = ${coerceCall}; if( b !== ${lit}n ){ throw new __tcRuntime.ParseError( path, ${JSON.stringify( litCode )} ); } return b; })( ${varName}, ${p} )`;
     }
 
-    if( flags & ts.TypeFlags.StringMapping )
+    if( flags & TypeFlags.StringMapping )
     {
         const smType = type as ts.StringMappingType;
         const mappingName = typeSymbolName( smType );
-        const inner = smType.type;
-        const innerFlags = inner && typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
-        const innerMapping = ( innerFlags & ts.TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
-        const expected = `Type<${checker.typeToString( type )}>`;
+        const inner = getStringMappingTarget( smType );
+        const innerFlags = inner && getTypeFlags( inner );
+        const innerMapping = ( innerFlags & TypeFlags.StringMapping ) !== 0 ? typeSymbolName( inner ) : undefined;
+        const expected = `Type<${typeToString( checker, type )}>`;
         let cond = 'typeof v === "string"';
 
         if( mappingName === 'Capitalize' && innerMapping === 'Lowercase' ){ cond = 'typeof v === "string" && ( v.length === 0 || ( v.charAt( 0 ) === v.charAt( 0 ).toUpperCase() && v.slice( 1 ) === v.slice( 1 ).toLowerCase() ) )' }
@@ -952,9 +970,9 @@ function buildValidationCore(
         else if( mappingName === 'Capitalize' ){ cond = 'typeof v === "string" && ( v.length === 0 || v.charAt( 0 ) === v.charAt( 0 ).toUpperCase() )' }
         else if( mappingName === 'Uncapitalize' ){ cond = 'typeof v === "string" && ( v.length === 0 || v.charAt( 0 ) === v.charAt( 0 ).toLowerCase() )' }
 
-        if( inner && !innerMapping && ( innerFlags & ts.TypeFlags.String ) === 0 )
+        if( inner && !innerMapping && ( innerFlags & TypeFlags.String ) === 0 )
         {
-            const regexStr = buildStringMappingRegex( smType, true );
+            const regexStr = buildStringMappingRegex( smType, true, checker );
             const reVar = `__re_${hoisted.length}`;
             const reExpr = regexNeedsUnicodeFlag( regexStr )
                 ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
@@ -967,12 +985,12 @@ function buildValidationCore(
         return `( function( v, path ){ if( !( ${cond} ) ){ throw new __tcRuntime.ParseError( path, ${JSON.stringify( expected )} ); } return v; })( ${varName}, ${p} )`;
     }
 
-    if( flags & ts.TypeFlags.String )
+    if( flags & TypeFlags.String )
     {
         return `__tcRuntime.expectString( ${varName}, ${p} )`;
     }
 
-    if( flags & ts.TypeFlags.Number )
+    if( flags & TypeFlags.Number )
     {
         if( wantsQueryCoercion( from ))
         {
@@ -982,7 +1000,7 @@ function buildValidationCore(
         return `__tcRuntime.expectNumber( ${varName}, ${p} )`;
     }
 
-    if( flags & ts.TypeFlags.Boolean )
+    if( flags & TypeFlags.Boolean )
     {
         if( wantsQueryCoercion( from ))
         {
@@ -992,7 +1010,7 @@ function buildValidationCore(
         return `__tcRuntime.expectBoolean( ${varName}, ${p} )`;
     }
 
-    if( flags & ts.TypeFlags.BigInt )
+    if( flags & TypeFlags.BigInt )
     {
         return buildBigIntCoerceCall( varName, p, from, parentRef );
     }
@@ -1003,8 +1021,12 @@ function buildValidationCore(
 
         if( members.length > 0 )
         {
+            const unionType = createSyntheticUnionType( members );
+
+            if( members.length > 1 ){ tagSyntheticUnionLabel( unionType, 'Type<Union>' ) }
+
             return buildValidationCore(
-                { isUnion : () => true, types : members, getFlags : () => ts.TypeFlags.Union } as any,
+                unionType,
                 checker,
                 mode,
                 from,
@@ -1056,10 +1078,10 @@ function buildValidationCore(
         return `__tcRuntime.expectBlob( ${varName}, ${p} )`;
     }
 
-    if( flags & ts.TypeFlags.TemplateLiteral )
+    if( flags & TypeFlags.TemplateLiteral )
     {
-        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true );
-        const expected = checker.typeToString( type );
+        const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true, checker );
+        const expected = typeToString( checker, type );
         const reVar = `__re_${hoisted.length}`;
         const reExpr = regexNeedsUnicodeFlag( regexStr )
             ? `new RegExp( ${JSON.stringify( regexStr )}, "u" )`
@@ -1079,7 +1101,7 @@ function buildValidationCore(
         return `__tcRuntime.coerceTypedArray( ${varName}, ${p}, ${JSON.stringify( symbolName )} )`;
     }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( type ))
+    if( isTupleType( checker, type ))
     {
         const { typeArgs, elementFlags, hasRest, hasOptional, fixedCount, minItems, restType, suffixTypes } = inspectTupleType( type, checker );
 
@@ -1102,7 +1124,7 @@ function buildValidationCore(
 
         for( let i = 0; i < fixedCount; i++ )
         {
-            const isOpt = ( elementFlags[i] & ts.ElementFlags.Optional ) !== 0;
+            const isOpt = ( elementFlags[i] & ElementFlags.Optional ) !== 0;
             const elemType = isOpt ? stripUndefinedFromUnion( typeArgs[i]) : typeArgs[i];
             const elemCode = buildValidation(
                 elemType, checker, mode, from, `arr[${i}]`, `p + "[${i}]"`, rootExpr,
@@ -1144,9 +1166,9 @@ function buildValidationCore(
         return `( function( arr, p ){ if( !Array.isArray( arr ) || arr.length < ${minItems} || arr.length > ${fixedCount} ){ throw new __tcRuntime.ParseError( p, "Tuple<${minItems}..${fixedCount}>" ); } const out = []; ${fixedStmts.join( ' ' )} return out; })( ${varName}, ${p} )`;
     }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( type ))
+    if( isArrayType( checker, type ))
     {
-        const elemType = ( checker as any ).getTypeArguments?.( type as ts.TypeReference )?.[0] || { getFlags : () => ts.TypeFlags.Any };
+        const elemType = getTypeArguments( checker, type )[0] || { getFlags : () => TypeFlags.Any };
 
         if( from === 'headers' )
         {
@@ -1173,9 +1195,8 @@ function buildValidationCore(
 
     if( symbolName === 'Set' || symbolName === 'ReadonlySet' )
     {
-        const elemType = ( checker as any ).getTypeArguments?.( type as ts.TypeReference )?.[0]
-            || ( type as ts.TypeReference ).typeArguments?.[0]
-            || ({ getFlags : () => ts.TypeFlags.Any } as any );
+        const elemType = getTypeArguments( checker, type )[0]
+            || ({ getFlags : () => TypeFlags.Any } as any );
         const elemCode = buildValidation(
             elemType, checker, mode, from, 'item', 'itemP', rootExpr,
             scope, visited, hoisted, recDefs, unionResolution, propertyCasing,
@@ -1187,11 +1208,9 @@ function buildValidationCore(
 
     if( symbolName === 'Map' || symbolName === 'ReadonlyMap' )
     {
-        const typeArgs = ( checker as any ).getTypeArguments?.( type as ts.TypeReference )
-            || ( type as ts.TypeReference ).typeArguments
-            || [];
-        const keyType = typeArgs[0] || ({ getFlags : () => ts.TypeFlags.Any } as any );
-        const valueType = typeArgs[1] || ({ getFlags : () => ts.TypeFlags.Any } as any );
+        const typeArgs = getTypeArguments( checker, type );
+        const keyType = typeArgs[0] || ({ getFlags : () => TypeFlags.Any } as any );
+        const valueType = typeArgs[1] || ({ getFlags : () => TypeFlags.Any } as any );
         assertValidMapKeyType( keyType, checker );
         const keyCode = buildValidation( keyType, checker, mode, 'string', 'k', 'keyP', rootExpr, scope, visited, hoisted, recDefs, unionResolution, propertyCasing );
         const valCode = buildValidation(
@@ -1203,14 +1222,14 @@ function buildValidationCore(
         return `__tcRuntime.parseMap( ${varName}, ${p}, ${JSON.stringify( from )}, ( k, keyP ) => ${keyCode}, ( val, valP, __mk, __mh ) => ${valCode} )`;
     }
 
-    if( typeof type.isUnion === 'function' && type.isUnion())
+    if( isUnionType( type ))
     {
         // Drop undefined arms when a sibling has Default (parity with validators)
-        let arms = type.types;
+        let arms = getUnionOrIntersectionTypes( type );
 
         if( arms.some( m => typeHasDefaultTag( m, checker )))
         {
-            arms = arms.filter( m => !( m.getFlags() & ts.TypeFlags.Undefined ));
+            arms = arms.filter( m => !( getTypeFlags( m ) & TypeFlags.Undefined ));
         }
 
         const { hasUndefined, hasNull, nonNullish } = classifyNullableUnion( arms );
@@ -1449,7 +1468,7 @@ function buildObjectValidation(
         {
             let existingTagTypes = new Set<string>();
 
-            if( typeof effectiveType.isIntersection === 'function' && effectiveType.isIntersection())
+            if( isIntersectionType( effectiveType ))
             {
                 const peeled = peelTaggedIntersection( effectiveType, checker, scope );
 

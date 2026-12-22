@@ -1,4 +1,46 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ElementFlags,
+    IndexKind,
+    SymbolFlags,
+    SyntaxKind,
+    TypeFlags,
+    factory,
+    getAliasSymbol,
+    getAnyType,
+    getBigIntLiteralValue,
+    getCallSignatures,
+    getConstructSignatures,
+    getIndexInfoOfType,
+    getPropertiesOfType,
+    getSourceFileOfNode,
+    getStringMappingTarget,
+    getSymbolDeclarations,
+    getSymbolExports,
+    getSymbolFlags,
+    getSymbolName,
+    getSymbolValueDeclaration,
+    getTemplateLiteralParts,
+    getTupleElementFlags,
+    getTypeArguments,
+    getTypeFlags,
+    getTypeOfSymbolAtLocation,
+    getTypeSymbol,
+    getUnionOrIntersectionTypes,
+    isArrayType,
+    isClassOrInterfaceType,
+    isDeclarationFile,
+    isExternalModule,
+    isIdentifier,
+    isIntersectionType,
+    isNumberLiteralType,
+    isStringLiteralType,
+    isTupleType,
+    isUnionType,
+    typeToString
+}
+    from '../ts-compat.js';
 import type { JsonSchema, UnionResolution } from '../runtime/validators.js';
 import type { CasingFormat } from '../runtime/casing.js';
 import {
@@ -283,17 +325,17 @@ function isDirectConstrainedBase( type: ts.Type, kind: { baseName : string, base
 
     if( kind.baseName === 'array' || kind.baseName === 'set' || kind.baseName === 'map' ){ return false }
 
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if( flags & ( ts.TypeFlags.TemplateLiteral | ts.TypeFlags.StringMapping | ts.TypeFlags.Union | ts.TypeFlags.Intersection ))
+    if( flags & ( TypeFlags.TemplateLiteral | TypeFlags.StringMapping | TypeFlags.Union | TypeFlags.Intersection ))
     {
         return false;
     }
 
     if(
-        typeof type.isStringLiteral === 'function' && type.isStringLiteral() ||
-        typeof type.isNumberLiteral === 'function' && type.isNumberLiteral() ||
-        ( flags & ( ts.TypeFlags.BooleanLiteral | ts.TypeFlags.BigIntLiteral )) !== 0 && !( flags & ts.TypeFlags.Boolean )
+        isStringLiteralType( type ) ||
+        isNumberLiteralType( type ) ||
+        ( flags & ( TypeFlags.BooleanLiteral | TypeFlags.BigIntLiteral )) !== 0 && !( flags & TypeFlags.Boolean )
     )
     {
         return false;
@@ -317,7 +359,7 @@ function wrapPropValidatorWithJsDoc(
     // Filter out constraints already enforced by phantom tags on propType
     let existingTagTypes = new Set<string>();
 
-    if( typeof propType.isIntersection === 'function' && propType.isIntersection())
+    if( isIntersectionType( propType ))
     {
         const peeled = peelTaggedIntersection( propType, checker, scope );
 
@@ -353,11 +395,11 @@ function buildEnumValidator(
     const members = enumMemberTypes( type, checker );
     const checks = members.map( t => buildValidatorScoped( t, checker, validatorsMap, scope, undefined, unionResolution ));
 
-    if( checks.length === 0 && type.isUnion())
+    if( checks.length === 0 && isUnionType( type ))
     {
-        const unionChecks = ( type as ts.UnionType ).types.map( t => buildValidatorScoped( t, checker, validatorsMap, scope, undefined, unionResolution ));
+        const unionChecks = getUnionOrIntersectionTypes( type ).map( t => buildValidatorScoped( t, checker, validatorsMap, scope, undefined, unionResolution ));
 
-        return createUnionCheck( unionChecks, `Type<${minifyTypeString( checker.typeToString( type ))}>` );
+        return createUnionCheck( unionChecks, `Type<${minifyTypeString( typeToString( checker, type ))}>` );
     }
 
     if( checks.length === 0 )
@@ -367,7 +409,7 @@ function buildEnumValidator(
 
     if( checks.length === 1 ){ return checks[0] }
 
-    return createUnionCheck( checks, `Type<${minifyTypeString( checker.typeToString( type ))}>` );
+    return createUnionCheck( checks, `Type<${minifyTypeString( typeToString( checker, type ))}>` );
 }
 
 function tryMergeObjectIntersection(
@@ -434,10 +476,10 @@ function tryNullableUnion(
 
     for( const member of members )
     {
-        const memberFlags = member.getFlags();
+        const memberFlags = getTypeFlags( member );
 
-        if( memberFlags & ts.TypeFlags.Undefined ){ hasUndefined = true }
-        else if( memberFlags & ts.TypeFlags.Null ){ hasNull = true }
+        if( memberFlags & TypeFlags.Undefined ){ hasUndefined = true }
+        else if( memberFlags & TypeFlags.Null ){ hasNull = true }
         else { rest.push( member ) }
     }
 
@@ -451,18 +493,18 @@ function tryNullableUnion(
 /** Classify a peeled base for constrained-primitive emit. */
 function constrainedBaseKind( type: ts.Type, checker: ts.TypeChecker ): { baseName : string, baseType? : ts.Type } | undefined
 {
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if( flags & ( ts.TypeFlags.String | ts.TypeFlags.TemplateLiteral | ts.TypeFlags.StringMapping ))
+    if( flags & ( TypeFlags.String | TypeFlags.TemplateLiteral | TypeFlags.StringMapping ))
     {
         return { baseName : 'string', baseType : type };
     }
 
-    if( flags & ts.TypeFlags.Number ){ return { baseName : 'number' } }
+    if( flags & TypeFlags.Number ){ return { baseName : 'number' } }
 
-    if( flags & ts.TypeFlags.BigInt ){ return { baseName : 'bigint' } }
+    if( flags & TypeFlags.BigInt ){ return { baseName : 'bigint' } }
 
-    if( flags & ts.TypeFlags.Boolean )
+    if( flags & TypeFlags.Boolean )
     {
         return { baseName : 'boolean', baseType : type };
     }
@@ -487,7 +529,7 @@ function constrainedBaseKind( type: ts.Type, checker: ts.TypeChecker ): { baseNa
         return { baseName : 'map', baseType : type };
     }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( type ))
+    if( typeof checker.isArrayType === 'function' && isArrayType( checker, type ))
     {
         return { baseName : 'array', baseType : type };
     }
@@ -525,36 +567,36 @@ function buildValidatorScoped(
 
     const existing = validatorsMap.get( resolvedHash );
 
-    if( existing ) 
+    if( existing )
     {
-        if( ts.isIdentifier( existing ) && existing.text === `PENDING_${resolvedHash}` )
+        if( isIdentifier( existing ) && existing.text === `PENDING_${resolvedHash}` )
         {
             return templateToAst( `(v, path, ctx) => __val_${resolvedHash}(v, path, ctx)` );
         }
 
-        return ts.factory.createIdentifier( `__val_${resolvedHash}` );
+        return factory.createIdentifier( `__val_${resolvedHash}` );
     }
 
     // Set placeholder to handle circularity
-    validatorsMap.set( resolvedHash, ts.factory.createIdentifier( `PENDING_${resolvedHash}` ));
+    validatorsMap.set( resolvedHash, factory.createIdentifier( `PENDING_${resolvedHash}` ));
 
     let result: ts.Expression;
-    const flags = type.getFlags();
+    const flags = getTypeFlags( type );
     const appliedTagConstraintTypes = new Set<string>();
 
-    const isUnion = !( flags & ts.TypeFlags.Boolean ) && ((( flags & ts.TypeFlags.Union ) !== 0 || type.isUnion()) && ( type as any ).types ) ? true : false;
-    const isIntersection = ((( flags & ts.TypeFlags.Intersection ) !== 0 || type.isIntersection()) && ( type as any ).types ) ? true : false;
+    const isUnion = !( flags & TypeFlags.Boolean ) && isUnionType( type );
+    const isIntersection = isIntersectionType( type );
 
-    if( isUnion ) 
+    if( isUnion )
     {
-        const rawMembers = ( type as ts.UnionType ).types;
-        const expected = `Type<${minifyTypeString( checker.typeToString( type ))}>`;
+        const rawMembers = getUnionOrIntersectionTypes( type );
+        const expected = `Type<${minifyTypeString( typeToString( checker, type ))}>`;
 
         // A Default tag treats missing as "fill me in". A bare `undefined` arm would win first
         // (or, after the optional fast-path, short-circuit before the default runs) and leave the
         // property unset. Drop that arm whenever a sibling can supply the value.
         const members = rawMembers.some( m => typeHasDefaultTag( m, checker ))
-            ? rawMembers.filter( m => !( m.getFlags() & ts.TypeFlags.Undefined ))
+            ? rawMembers.filter( m => !( getTypeFlags( m ) & TypeFlags.Undefined ))
             : rawMembers;
 
         if( members.length === 1 )
@@ -623,9 +665,9 @@ function buildValidatorScoped(
     }
     else if( isIntersection )
     {
-        const types = ( type as ts.IntersectionType ).types;
+        const types = getUnionOrIntersectionTypes( type );
         const peeled = peelTaggedIntersection( type, checker, scope );
-        const expected = minifyTypeString( checker.typeToString( type ));
+        const expected = minifyTypeString( typeToString( checker, type ));
 
         if( peeled?.hasTags )
         {
@@ -641,9 +683,9 @@ function buildValidatorScoped(
             const walkBase = peeled.base;
             let kind = constrainedBaseKind( walkBase, checker );
 
-            if( !kind && typeof walkBase.isIntersection === 'function' && walkBase.isIntersection())
+            if( !kind && isIntersectionType( walkBase ))
             {
-                for( const sub of walkBase.types )
+                for( const sub of getUnionOrIntersectionTypes( walkBase ))
                 {
                     kind = constrainedBaseKind( sub, checker );
 
@@ -658,13 +700,13 @@ function buildValidatorScoped(
                     const baseValidator = buildValidatorScoped( kind.baseType, checker, validatorsMap, scope, undefined, unionResolution );
                     result = createConstrainedPrimitiveCheck( kind.baseName, constraints, baseValidator );
                 }
-                else if( kind.baseType && ( kind.baseType.getFlags() & ts.TypeFlags.TemplateLiteral ))
+                else if( kind.baseType && ( getTypeFlags( kind.baseType ) & TypeFlags.TemplateLiteral ))
                 {
                     const regexStr = buildTemplateLiteralRegex( kind.baseType as ts.TemplateLiteralType, true, checker );
-                    const baseValidator = createTemplateLiteralCheck( regexStr, checker.typeToString( kind.baseType ));
+                    const baseValidator = createTemplateLiteralCheck( regexStr, typeToString( checker, kind.baseType ));
                     result = createConstrainedPrimitiveCheck( kind.baseName, constraints, baseValidator );
                 }
-                else if( kind.baseType && ( kind.baseType.getFlags() & ts.TypeFlags.StringMapping ))
+                else if( kind.baseType && ( getTypeFlags( kind.baseType ) & TypeFlags.StringMapping ))
                 {
                     const baseValidator = buildStringMappingValidator( kind.baseType, checker );
                     result = createConstrainedPrimitiveCheck( kind.baseName, constraints, baseValidator );
@@ -732,106 +774,111 @@ function buildValidatorScoped(
             }
         }
     }
-    else if( type.getSymbol()?.name === 'Date' ) 
+    else if( typeSymbolName( type ) === 'Date' )
     {
         result = wrapOptionTransform( createDateCheck(), 'Date' );
     }
-    else if( type.getSymbol()?.name === 'URL' )
+    else if( typeSymbolName( type ) === 'URL' )
     {
         result = wrapOptionTransform( createUrlCheck(), 'URL' );
     }
-    else if( type.getSymbol()?.name === 'RegExp' ) 
+    else if( typeSymbolName( type ) === 'RegExp' )
     {
         result = wrapOptionTransform( createRegExpCheck(), 'RegExp' );
     }
-    else if( type.getSymbol()?.name === 'Set' || type.getSymbol()?.name === 'ReadonlySet' ) 
+    else if( typeSymbolName( type ) === 'Set' || typeSymbolName( type ) === 'ReadonlySet' )
     {
-        const elementType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const elementType = getTypeArguments( checker, type )[0] || getAnyType( checker );
         result = createSetCheck( buildValidatorScoped( elementType, checker, validatorsMap, scope, undefined, unionResolution ));
     }
-    else if( type.getSymbol()?.name === 'Map' || type.getSymbol()?.name === 'ReadonlyMap' ) 
+    else if( typeSymbolName( type ) === 'Map' || typeSymbolName( type ) === 'ReadonlyMap' )
     {
-        const keyType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
-        const valueType = ( type as ts.TypeReference ).typeArguments?.[1] || checker.getAnyType();
+        const mapTypeArgs = getTypeArguments( checker, type );
+        const keyType = mapTypeArgs[0] || getAnyType( checker );
+        const valueType = mapTypeArgs[1] || getAnyType( checker );
         result = createMapCheck(
             buildValidatorScoped( keyType, checker, validatorsMap, scope, undefined, unionResolution ),
             buildValidatorScoped( valueType, checker, validatorsMap, scope, undefined, unionResolution )
         );
     }
-    else if( type.getSymbol()?.name === 'Promise' ) 
+    else if( typeSymbolName( type ) === 'Promise' )
     {
         result = wrapOptionTransform( createInstanceOfCheck( 'Promise' ), 'instance' );
     }
-    else if( type.getSymbol()?.name === 'File' || type.getSymbol()?.name === 'Blob' )
+    else if( typeSymbolName( type ) === 'File' || typeSymbolName( type ) === 'Blob' )
     {
-        result = wrapOptionTransform( createInstanceOfCheck( type.getSymbol()!.name ), 'instance' );
+        result = wrapOptionTransform( createInstanceOfCheck( typeSymbolName( type )! ), 'instance' );
     }
-    else if( type.getSymbol()?.name && BUFFER_LIKE.has( type.getSymbol()!.name )) 
+    else if( typeSymbolName( type ) && BUFFER_LIKE.has( typeSymbolName( type )! ))
     {
-        result = wrapOptionTransform( createInstanceOfCheck( type.getSymbol()!.name ), 'instance' );
+        result = wrapOptionTransform( createInstanceOfCheck( typeSymbolName( type )! ), 'instance' );
     }
     else if( resolveAmbientBuiltinName( type ))
     {
         result = wrapOptionTransform( createInstanceOfCheck( resolveAmbientBuiltinName( type )! ), 'instance' );
     }
-    else if( flags & ts.TypeFlags.Null ) 
+    else if( flags & TypeFlags.Null )
     {
         result = createNullCheck();
     }
-    else if( flags & ts.TypeFlags.Undefined || flags & ts.TypeFlags.Void ) 
+    else if( flags & TypeFlags.Undefined || flags & TypeFlags.Void )
     {
         result = createUndefinedCheck();
     }
-    else if( flags & ts.TypeFlags.StringMapping )
+    else if( flags & TypeFlags.StringMapping )
     {
         result = wrapOptionTransform( buildStringMappingValidator( type, checker ), 'string' );
     }
-    else if( flags & ts.TypeFlags.String ) 
+    else if( flags & TypeFlags.String )
     {
         result = wrapOptionTransform( createPrimitiveCheck( 'string' ), 'string' );
     }
-    else if( flags & ts.TypeFlags.Number ) 
+    else if( flags & TypeFlags.Number )
     {
         result = wrapOptionTransform( createPrimitiveCheck( 'number' ), 'number' );
     }
-    else if( flags & ts.TypeFlags.BigInt ) 
+    else if( flags & TypeFlags.BigInt )
     {
         result = wrapOptionTransform( createPrimitiveCheck( 'bigint' ), 'bigint' );
     }
-    else if( flags & ts.TypeFlags.Boolean ) 
+    else if( flags & TypeFlags.Boolean )
     {
         result = wrapOptionTransform( createPrimitiveCheck( 'boolean' ), 'boolean' );
     }
-    else if( flags & ts.TypeFlags.Never ) 
+    else if( flags & TypeFlags.Never )
     {
         result = wrapOptionTransform( createPrimitiveCheck( 'never' ), 'never' );
     }
-    else if( flags & ( ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol )) 
+    else if( flags & ( TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol ))
     {
         result = wrapOptionTransform( createPrimitiveCheck( 'symbol' ), 'symbol' );
     }
-    else if( flags & ts.TypeFlags.TemplateLiteral ) 
+    else if( flags & TypeFlags.TemplateLiteral )
     {
         const regexStr = buildTemplateLiteralRegex( type as ts.TemplateLiteralType, true, checker );
-        result = wrapOptionTransform( createTemplateLiteralCheck( regexStr, checker.typeToString( type )), 'string' );
+        result = wrapOptionTransform( createTemplateLiteralCheck( regexStr, typeToString( checker, type )), 'string' );
     }
-    else if( type.isStringLiteral()) 
+    else if( isStringLiteralType( type ))
     {
-        result = wrapOptionTransform( createLiteralCheck( type.value ), 'literal' );
+        result = wrapOptionTransform( createLiteralCheck(( type as any ).value ), 'literal' );
     }
-    else if( type.isNumberLiteral()) 
+    else if( isNumberLiteralType( type ))
     {
-        result = wrapOptionTransform( createLiteralCheck( type.value ), 'literal' );
+        result = wrapOptionTransform( createLiteralCheck(( type as any ).value ), 'literal' );
     }
-    else if( flags & ts.TypeFlags.BooleanLiteral ) 
+    else if( flags & TypeFlags.BooleanLiteral )
     {
         result = wrapOptionTransform( createLiteralCheck( getBooleanLiteralValue( type, checker ) === true ), 'literal' );
     }
-    else if( flags & ts.TypeFlags.BigIntLiteral ) 
+    else if( flags & TypeFlags.BigIntLiteral )
     {
-        result = wrapOptionTransform( createLiteralCheck(( type as ts.BigIntLiteralType ).value ), 'literal' );
+        const big = getBigIntLiteralValue( type );
+        const pseudo = big !== undefined
+            ? { negative : big < 0n, base10Value : ( big < 0n ? -big : big ).toString() }
+            : ( type as ts.BigIntLiteralType ).value;
+        result = wrapOptionTransform( createLiteralCheck( pseudo ), 'literal' );
     }
-    else if( checker.isTupleType( type )) 
+    else if( isTupleType( checker, type ))
     {
         const { typeArgs, elementFlags, hasRest, hasOptional, fixedCount, minItems, restType, suffixTypes } = inspectTupleType( type, checker );
 
@@ -841,7 +888,7 @@ function buildValidatorScoped(
             const minPrefix = minItems - suffixTypes.length;
             const checks = fixedArgs.map(( t, i ) =>
                 buildValidatorScoped(
-                    ( elementFlags[i] & ts.ElementFlags.Optional ) ? stripUndefinedFromUnion( t ) : t,
+                    ( elementFlags[i] & ElementFlags.Optional ) ? stripUndefinedFromUnion( t ) : t,
                     checker,
                     validatorsMap,
                     scope,
@@ -859,7 +906,7 @@ function buildValidatorScoped(
         {
             const checks = typeArgs.map(( t, i ) =>
                 buildValidatorScoped(
-                    ( elementFlags[i] & ts.ElementFlags.Optional ) ? stripUndefinedFromUnion( t ) : t,
+                    ( elementFlags[i] & ElementFlags.Optional ) ? stripUndefinedFromUnion( t ) : t,
                     checker,
                     validatorsMap,
                     scope,
@@ -874,16 +921,16 @@ function buildValidatorScoped(
             result = createTupleCheck( typeArgs.map( t => buildValidatorScoped( t, checker, validatorsMap, scope, undefined, unionResolution )));
         }
     }
-    else if( checker.isArrayType( type )) 
+    else if( isArrayType( checker, type ))
     {
-        const elementType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const elementType = getTypeArguments( checker, type )[0] || getAnyType( checker );
         result = createArrayCheck( buildValidatorScoped( elementType, checker, validatorsMap, scope, undefined, unionResolution ));
     }
-    else if( type.getCallSignatures().length > 0 || type.getConstructSignatures().length > 0 || typeSymbolName( type ) === 'Function' ) 
+    else if( getCallSignatures( type ).length > 0 || getConstructSignatures( type ).length > 0 || typeSymbolName( type ) === 'Function' )
     {
         result = wrapOptionTransform( createPrimitiveCheck( 'function' ), 'function' );
     }
-    else if( isNativeEnumType( type )) 
+    else if( isNativeEnumType( type ))
     {
         result = buildEnumValidator( type, checker, validatorsMap, scope, unionResolution );
     }
@@ -894,9 +941,10 @@ function buildValidatorScoped(
         if( classIdentity )
         {
             const declaration = classIdentity.declaration;
-            const fromAmbientGlobal = declaration !== undefined
-                && declaration.getSourceFile().isDeclarationFile
-                && !ts.isExternalModule( declaration.getSourceFile());
+            const declSf = declaration ? getSourceFileOfNode( declaration ) : undefined;
+            const fromAmbientGlobal = declSf !== undefined
+                && isDeclarationFile( declSf )
+                && !isExternalModule( declSf );
 
             if( fromAmbientGlobal || !declaration )
             {
@@ -906,16 +954,16 @@ function buildValidatorScoped(
             {
                 const localName = scope.bind( classIdentity );
 
-                result = wrapOptionTransform( createInstanceOfCheck( ts.factory.createIdentifier( localName )), 'instance' );
+                result = wrapOptionTransform( createInstanceOfCheck( factory.createIdentifier( localName )), 'instance' );
             }
         }
         else
         {
             const ir = resolveTypeIr( type, checker );
-            const stringIndexInfo = checker.getIndexInfoOfType( type, ts.IndexKind.String );
+            const stringIndexInfo = getIndexInfoOfType( checker, type, IndexKind.String );
             const patternInfos = ir.getTemplateIndexInfos();
-            const rawProps = checker.getPropertiesOfType( type );
-            const hasInterfaceTags = rawProps.some( p => isTagKey( p.getName()));
+            const rawProps = getPropertiesOfType( checker, type ) as ts.Symbol[];
+            const hasInterfaceTags = rawProps.some( p => isTagKey( getSymbolName( p )));
             const props = ir.getProps().map( p =>
             {
                 const baseVal = buildValidatorScoped( p.type, checker, validatorsMap, scope, undefined, unionResolution );
@@ -943,17 +991,17 @@ function buildValidatorScoped(
 
             if( stringIndexInfo && props.length === 0 && !patternChecks )
             {
-                result = createRecordCheck( buildValidatorScoped( stringIndexInfo.type, checker, validatorsMap, scope, undefined, unionResolution ));
+                result = createRecordCheck( buildValidatorScoped( stringIndexInfo.valueType, checker, validatorsMap, scope, undefined, unionResolution ));
             }
-            else if( flags & ts.TypeFlags.NonPrimitive )
+            else if( flags & TypeFlags.NonPrimitive )
             {
                 result = wrapOptionTransform( createRecordCheck( createPrimitiveCheck( 'any' )), 'Object' );
             }
-            else if( flags & ts.TypeFlags.Object || type.isClassOrInterface() || stringIndexInfo || patternChecks )
+            else if( flags & TypeFlags.Object || isClassOrInterfaceType( type ) || stringIndexInfo || patternChecks )
             {
-                const typeName = checker.typeToString( type );
+                const typeName = typeToString( checker, type );
                 const indexValidator = stringIndexInfo
-                    ? buildValidatorScoped( stringIndexInfo.type, checker, validatorsMap, scope, undefined, unionResolution )
+                    ? buildValidatorScoped( stringIndexInfo.valueType, checker, validatorsMap, scope, undefined, unionResolution )
                     : undefined;
                 result = createObjectCheck( props, typeName, indexValidator, patternChecks );
             }
@@ -1012,7 +1060,7 @@ function buildValidatorScoped(
     validatorsMap.delete( resolvedHash );
     validatorsMap.set( resolvedHash, result );
 
-    return ts.factory.createIdentifier( `__val_${resolvedHash}` );
+    return factory.createIdentifier( `__val_${resolvedHash}` );
 }
 
 function serializeJsDocForSignature( type: ts.Type, checker: ts.TypeChecker ): string
@@ -1038,20 +1086,20 @@ function buildStringMappingValidator( type: ts.Type, checker: ts.TypeChecker ): 
 {
     const smType = type as ts.StringMappingType;
     const mappingName = typeSymbolName( smType );
-    const expected = checker.typeToString( smType );
-    const inner = smType.type;
+    const expected = typeToString( checker, smType );
+    const inner = getStringMappingTarget( smType );
     let innerMapping: string | undefined;
     let innerPattern: string | undefined;
 
     if( inner )
     {
-        const innerFlags = typeof inner.getFlags === 'function' ? inner.getFlags() : 0;
+        const innerFlags = getTypeFlags( inner );
 
-        if(( innerFlags & ts.TypeFlags.StringMapping ) !== 0 )
+        if(( innerFlags & TypeFlags.StringMapping ) !== 0 )
         {
             innerMapping = typeSymbolName( inner );
         }
-        else if(( innerFlags & ts.TypeFlags.String ) === 0 )
+        else if(( innerFlags & TypeFlags.String ) === 0 )
         {
             innerPattern = buildStringMappingRegex( smType, true, checker );
         }
@@ -1116,59 +1164,59 @@ function buildStructuralSignature( type: ts.Type, checker: ts.TypeChecker, visit
     }
 }
 
-function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Map<ts.Type, number> ): string 
+function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Map<ts.Type, number> ): string
 {
-    const flags = type.getFlags();
+    const flags = getTypeFlags( type );
 
-    if(( flags & ts.TypeFlags.Union ) && ( type as any ).types ) 
+    if( isUnionType( type ))
     {
-        return `Union<${( type as ts.UnionType ).types.map( t => buildStructuralSignature( t, checker, visited )).join( ',' )}>`;
+        return `Union<${getUnionOrIntersectionTypes( type ).map( t => buildStructuralSignature( t, checker, visited )).join( ',' )}>`;
     }
 
-    if(( flags & ts.TypeFlags.Intersection ) && ( type as any ).types ) 
+    if( isIntersectionType( type ))
     {
-        return `Intersection<${( type as ts.IntersectionType ).types.map( t => buildStructuralSignature( t, checker, visited )).join( ',' )}>`;
+        return `Intersection<${getUnionOrIntersectionTypes( type ).map( t => buildStructuralSignature( t, checker, visited )).join( ',' )}>`;
     }
 
-    if( type.isStringLiteral()) { return `S:${type.value.length}:"${type.value}"` }
+    if( isStringLiteralType( type )) { return `S:${( type as any ).value.length}:"${( type as any ).value}"` }
 
-    if( type.isNumberLiteral()) { return `N:${type.value}` }
+    if( isNumberLiteralType( type )) { return `N:${( type as any ).value}` }
 
-    if( flags & ts.TypeFlags.BigIntLiteral ) { return `B:${checker.typeToString( type )}` }
+    if( flags & TypeFlags.BigIntLiteral ) { return `B:${typeToString( checker, type )}` }
 
-    if( flags & ts.TypeFlags.BooleanLiteral ) { return `L:${getBooleanLiteralValue( type, checker ) === true ? 'true' : 'false'}` }
+    if( flags & TypeFlags.BooleanLiteral ) { return `L:${getBooleanLiteralValue( type, checker ) === true ? 'true' : 'false'}` }
 
-    if( flags & ts.TypeFlags.StringMapping )
+    if( flags & TypeFlags.StringMapping )
     {
-        const inner = ( type as ts.StringMappingType ).type;
+        const inner = getStringMappingTarget( type );
         const innerSig = inner ? buildStructuralSignature( inner, checker, visited ) : 'string';
 
         return `StringMapping<${typeSymbolName( type ) || 'Uppercase'}:${innerSig}>`;
     }
 
-    if( flags & ts.TypeFlags.String ) { return 'string' }
+    if( flags & TypeFlags.String ) { return 'string' }
 
-    if( flags & ts.TypeFlags.Number ) { return 'number' }
+    if( flags & TypeFlags.Number ) { return 'number' }
 
-    if( flags & ts.TypeFlags.Boolean ) { return 'boolean' }
+    if( flags & TypeFlags.Boolean ) { return 'boolean' }
 
-    if( flags & ts.TypeFlags.BigInt ) { return 'bigint' }
+    if( flags & TypeFlags.BigInt ) { return 'bigint' }
 
-    if( flags & ts.TypeFlags.Null ) { return 'null' }
+    if( flags & TypeFlags.Null ) { return 'null' }
 
-    if( flags & ts.TypeFlags.Undefined || flags & ts.TypeFlags.Void ) { return 'undefined' }
+    if( flags & TypeFlags.Undefined || flags & TypeFlags.Void ) { return 'undefined' }
 
-    if( flags & ts.TypeFlags.Never ) { return 'never' }
+    if( flags & TypeFlags.Never ) { return 'never' }
 
-    if( flags & ts.TypeFlags.Unknown ) { return 'unknown' }
+    if( flags & TypeFlags.Unknown ) { return 'unknown' }
 
-    if( flags & ts.TypeFlags.Any ) { return 'any' }
+    if( flags & TypeFlags.Any ) { return 'any' }
 
-    if( flags & ts.TypeFlags.NonPrimitive ) { return 'object' }
+    if( flags & TypeFlags.NonPrimitive ) { return 'object' }
 
-    if( flags & ( ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol )) { return 'symbol' }
+    if( flags & ( TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol )) { return 'symbol' }
 
-    if( type.getCallSignatures().length > 0 && type.getConstructSignatures().length === 0 )
+    if( getCallSignatures( type ).length > 0 && getConstructSignatures( type ).length === 0 )
     {
         // `Custom<typeof isEven>` and `Custom<typeof isOdd>` are structurally identical, so without the
         // binding they compile to one shared validator that calls whichever function was seen first.
@@ -1179,55 +1227,57 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Map<ts.Ty
         return `function<${identity.name}${declarationSite( identity.declaration )}>`;
     }
 
-    if( type.getConstructSignatures().length > 0 || typeSymbolName( type ) === 'Function' )
+    if( getConstructSignatures( type ).length > 0 || typeSymbolName( type ) === 'Function' )
     {
         return `ctor<${typeSymbolName( type ) || 'Function'}>`;
     }
 
     if( isNativeEnumType( type ))
     {
-        const symbol = type.getSymbol();
+        const symbol = getTypeSymbol( type );
+        const exports = getSymbolExports( symbol );
         const members: string[] = [];
 
-        if( symbol?.exports )
+        if( exports )
         {
-            symbol.exports.forEach( member =>
+            exports.forEach( member =>
             {
-                if( !( member.flags & ts.SymbolFlags.EnumMember )){ return }
+                if( !( getSymbolFlags( member ) & SymbolFlags.EnumMember )){ return }
 
-                const declaration = member.valueDeclaration || member.declarations?.[0];
+                const declaration = getSymbolValueDeclaration( member ) || getSymbolDeclarations( member )[0];
 
                 if( !declaration ){ return }
 
-                members.push( buildStructuralSignature( checker.getTypeOfSymbolAtLocation( member, declaration ), checker, visited ));
+                members.push( buildStructuralSignature( getTypeOfSymbolAtLocation( checker, member, declaration ), checker, visited ));
             });
         }
 
+        const symName = symbol ? getSymbolName( symbol ) : 'anonymous';
+
         if( members.length === 0 )
         {
-            return `EnumMember<${symbol?.name || 'anonymous'}:${checker.typeToString( type )}>`;
+            return `EnumMember<${symName}:${typeToString( checker, type )}>`;
         }
 
-        return `Enum<${symbol?.name || 'anonymous'}:${members.join( ',' )}>`;
+        return `Enum<${symName}:${members.join( ',' )}>`;
     }
 
-    if( flags & ts.TypeFlags.TemplateLiteral ) 
+    if( flags & TypeFlags.TemplateLiteral )
     {
-        const templateType = type as ts.TemplateLiteralType;
+        const tpl = getTemplateLiteralParts( type );
 
-        return `TemplateLiteral<${templateType.texts.map( t => `${t.length}:${t}` ).join( ',' )}|${templateType.types.map( t => buildStructuralSignature( t, checker, visited )).join( ',' )}>`;
+        return `TemplateLiteral<${tpl.texts.map( t => `${t.length}:${t}` ).join( ',' )}|${tpl.types.map( t => buildStructuralSignature( t, checker, visited )).join( ',' )}>`;
     }
 
-    if( checker.isTupleType( type ))
+    if( isTupleType( checker, type ))
     {
-        const target = ( type as ts.TupleTypeReference ).target || ( type as unknown as ts.TupleType );
-        const elementFlags = target?.elementFlags || [];
-        const typeArgs = ( type as ts.TupleTypeReference ).typeArguments || [];
+        const elementFlags = getTupleElementFlags( type );
+        const typeArgs = getTypeArguments( checker, type );
         const parts = typeArgs.map(( t, i ) =>
         {
-            const flag = elementFlags[i] || ts.ElementFlags.Required;
-            const prefix = ( flag & ( ts.ElementFlags.Rest | ts.ElementFlags.Variadic )) ? '...' : '';
-            const suffix = ( flag & ts.ElementFlags.Optional ) ? '?' : '';
+            const flag = elementFlags[i] || ElementFlags.Required;
+            const prefix = ( flag & ( ElementFlags.Rest | ElementFlags.Variadic )) ? '...' : '';
+            const suffix = ( flag & ElementFlags.Optional ) ? '?' : '';
 
             return `${prefix}${buildStructuralSignature( t, checker, visited )}${suffix}`;
         });
@@ -1235,14 +1285,15 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Map<ts.Ty
         return `Tuple<${parts.join( ',' )}>`;
     }
 
-    if( checker.isArrayType( type )) 
+    if( isArrayType( checker, type ))
     {
-        const elementType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const elementType = getTypeArguments( checker, type )[0] || getAnyType( checker );
 
         return `Array<${buildStructuralSignature( elementType, checker, visited )}>`;
     }
 
-    const symName = type.getSymbol()?.name || type.aliasSymbol?.getName();
+    const sym = getTypeSymbol( type ) || getAliasSymbol( type );
+    const symName = sym ? getSymbolName( sym ) : undefined;
 
     if( symName === 'Date' ) { return 'Date' }
 
@@ -1254,29 +1305,30 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Map<ts.Ty
 
     if( symName === 'Blob' ) { return 'Blob' }
 
-    if( symName === 'Promise' ) 
+    if( symName === 'Promise' )
     {
-        const valueType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const valueType = getTypeArguments( checker, type )[0] || getAnyType( checker );
 
         return `Promise<${buildStructuralSignature( valueType, checker, visited )}>`;
     }
 
-    if( symName === 'Set' || symName === 'ReadonlySet' ) 
+    if( symName === 'Set' || symName === 'ReadonlySet' )
     {
-        const elementType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const elementType = getTypeArguments( checker, type )[0] || getAnyType( checker );
 
         return `Set<${buildStructuralSignature( elementType, checker, visited )}>`;
     }
 
-    if( symName === 'Map' || symName === 'ReadonlyMap' ) 
+    if( symName === 'Map' || symName === 'ReadonlyMap' )
     {
-        const keyType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
-        const valueType = ( type as ts.TypeReference ).typeArguments?.[1] || checker.getAnyType();
+        const mapTypeArgs = getTypeArguments( checker, type );
+        const keyType = mapTypeArgs[0] || getAnyType( checker );
+        const valueType = mapTypeArgs[1] || getAnyType( checker );
 
         return `Map<${buildStructuralSignature( keyType, checker, visited )},${buildStructuralSignature( valueType, checker, visited )}>`;
     }
 
-    if( symName && BUFFER_LIKE.has( symName )) 
+    if( symName && BUFFER_LIKE.has( symName ))
     {
         return symName;
     }
@@ -1295,27 +1347,27 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Map<ts.Ty
         return `Class<${classIdentity.name}${declarationSite( classIdentity.declaration )}>`;
     }
 
-    if( flags & ts.TypeFlags.Object || type.isClassOrInterface()) 
+    if( flags & TypeFlags.Object || isClassOrInterfaceType( type ))
     {
-        const props = checker.getPropertiesOfType( type ).filter( p =>
+        const props = ( getPropertiesOfType( checker, type ) as ts.Symbol[]).filter( p =>
         {
-            const n = p.getName();
+            const n = getSymbolName( p );
 
             return !n.startsWith( '__@' ) && !n.startsWith( '#' ) && !n.startsWith( '__#' );
         });
-        const stringIndexInfo = checker.getIndexInfoOfType( type, ts.IndexKind.String );
+        const stringIndexInfo = getIndexInfoOfType( checker, type, IndexKind.String );
         const patternInfos = getTemplateIndexInfos( type, checker );
 
-        if( props.length === 0 && patternInfos.length === 0 ) 
+        if( props.length === 0 && patternInfos.length === 0 )
         {
             // Handle Record or empty object
-            if( stringIndexInfo ) { return `Record<${buildStructuralSignature( stringIndexInfo.type, checker, visited )}>` }
+            if( stringIndexInfo ) { return `Record<${buildStructuralSignature( stringIndexInfo.valueType, checker, visited )}>` }
         }
         const propSigs = props.map( prop =>
         {
-            const pName = prop.getName();
+            const pName = getSymbolName( prop );
             const propType = getPropertyType( type, prop, checker );
-            const isOptional = ( prop.getFlags() & ts.SymbolFlags.Optional ) !== 0;
+            const isOptional = ( getSymbolFlags( prop ) & SymbolFlags.Optional ) !== 0;
             const propJsDoc = isTagKey( pName ) ? undefined : extractPropertyJsDocInfo( prop, checker );
             const jsdocPart = propJsDoc && ( propJsDoc.constraints.length > 0 || hasJsDocMetadata( propJsDoc.metadata ))
                 ? `@j(${propJsDoc.constraints.map( c => `${c.type}=${String( c.value ?? '' )}` ).join( ',' )}|${JSON.stringify( propJsDoc.metadata )})`
@@ -1327,7 +1379,7 @@ function signatureOf( type: ts.Type, checker: ts.TypeChecker, visited: Map<ts.Ty
             ? patternInfos.map( p => `;[${p.pattern.length}:${p.pattern}]:${buildStructuralSignature( p.valueType, checker, visited )}` ).sort().join( '' )
             : '';
         const indexSig = stringIndexInfo
-            ? `;[string]:${buildStructuralSignature( stringIndexInfo.type, checker, visited )}`
+            ? `;[string]:${buildStructuralSignature( stringIndexInfo.valueType, checker, visited )}`
             : '';
 
         return `Object{${propSigs.join( ';' )}${patternSig}${indexSig}}`;
@@ -1351,40 +1403,40 @@ export function generateHash( type: ts.Type, checker: ts.TypeChecker ): string
     return hash;
 }
 
-export function objectToAst( val: any ): ts.Expression 
+export function objectToAst( val: any ): ts.Expression
 {
-    if( val === null ) { return ts.factory.createNull() }
+    if( val === null ) { return factory.createNull() }
 
-    if( val === undefined ) { return ts.factory.createIdentifier( 'undefined' ) }
+    if( val === undefined ) { return factory.createIdentifier( 'undefined' ) }
 
-    if( typeof val === 'string' ) { return ts.factory.createStringLiteral( val ) }
+    if( typeof val === 'string' ) { return factory.createStringLiteral( val ) }
 
     if( typeof val === 'number' ) { return createNumericAst( val ) }
 
-    if( typeof val === 'boolean' ) { return val ? ts.factory.createTrue() : ts.factory.createFalse() }
+    if( typeof val === 'boolean' ) { return val ? factory.createTrue() : factory.createFalse() }
 
     if( typeof val === 'bigint' )
     {
         return val < 0n
-            ? ts.factory.createPrefixUnaryExpression( ts.SyntaxKind.MinusToken, ts.factory.createBigIntLiteral(( -val ).toString() + 'n' ))
-            : ts.factory.createBigIntLiteral( val.toString() + 'n' );
+            ? factory.createPrefixUnaryExpression( SyntaxKind.MinusToken, factory.createBigIntLiteral(( -val ).toString() + 'n' ))
+            : factory.createBigIntLiteral( val.toString() + 'n' );
     }
 
-    if( Array.isArray( val )) 
+    if( Array.isArray( val ))
     {
-        return ts.factory.createArrayLiteralExpression( val.map( objectToAst ));
+        return factory.createArrayLiteralExpression( val.map( objectToAst ));
     }
 
-    if( typeof val === 'object' ) 
+    if( typeof val === 'object' )
     {
         const properties = Object.entries( val ).map(([k, v]) =>
-            ts.factory.createPropertyAssignment( ts.factory.createStringLiteral( k ), objectToAst( v ))
+            factory.createPropertyAssignment( factory.createStringLiteral( k ), objectToAst( v ))
         );
 
-        return ts.factory.createObjectLiteralExpression( properties, true );
+        return factory.createObjectLiteralExpression( properties, true );
     }
 
-    return ts.factory.createIdentifier( 'undefined' );
+    return factory.createIdentifier( 'undefined' );
 }
 
 interface IComplexityWalk
@@ -1424,50 +1476,43 @@ function complexityOf( type: ts.Type, checker: ts.TypeChecker, walk: IComplexity
 
     try
     {
-        const flags = type.getFlags();
+        const flags = getTypeFlags( type );
         let complexity = 1;
 
-        const isUnion = !( flags & ts.TypeFlags.Boolean ) && ((( flags & ts.TypeFlags.Union ) !== 0 || type.isUnion()) && ( type as any ).types ) ? true : false;
-        const isIntersection = ((( flags & ts.TypeFlags.Intersection ) !== 0 || type.isIntersection()) && ( type as any ).types ) ? true : false;
+        const isUnion = !( flags & TypeFlags.Boolean ) && isUnionType( type );
+        const isIntersection = isIntersectionType( type );
 
-        if( isUnion ) 
+        if( isUnion || isIntersection )
         {
-            for( const t of ( type as ts.UnionType ).types ) 
+            for( const t of getUnionOrIntersectionTypes( type ))
             {
                 complexity += complexityOf( t, checker, walk );
             }
         }
-        else if( isIntersection ) 
+        else if( isArrayType( checker, type ))
         {
-            for( const t of ( type as ts.IntersectionType ).types ) 
-            {
-                complexity += complexityOf( t, checker, walk );
-            }
-        }
-        else if( checker.isArrayType( type )) 
-        {
-            const elementType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+            const elementType = getTypeArguments( checker, type )[0] || getAnyType( checker );
             complexity += complexityOf( elementType, checker, walk );
         }
-        else if( checker.isTupleType( type )) 
+        else if( isTupleType( checker, type ))
         {
-            const elementTypes = ( type as ts.TypeReference ).typeArguments || [];
+            const elementTypes = getTypeArguments( checker, type );
 
-            for( const t of elementTypes ) 
+            for( const t of elementTypes )
             {
                 complexity += complexityOf( t, checker, walk );
             }
         }
-        else if( flags & ts.TypeFlags.Object || type.isClassOrInterface()) 
+        else if( flags & TypeFlags.Object || isClassOrInterfaceType( type ))
         {
-            const name = type.getSymbol()?.name;
+            const name = typeSymbolName( type );
 
-            if( name !== 'Date' && name !== 'URL' && name !== 'Set' && name !== 'ReadonlySet' && name !== 'Map' && name !== 'ReadonlyMap' && name !== 'RegExp' && name !== 'File' && name !== 'Blob' ) 
+            if( name !== 'Date' && name !== 'URL' && name !== 'Set' && name !== 'ReadonlySet' && name !== 'Map' && name !== 'ReadonlyMap' && name !== 'RegExp' && name !== 'File' && name !== 'Blob' )
             {
                 const isClassInst = resolveClassIdentity( type ) !== undefined;
-                const props = checker.getPropertiesOfType( type );
+                const props = getPropertiesOfType( checker, type ) as ts.Symbol[];
 
-                for( const prop of props ) 
+                for( const prop of props )
                 {
                     if( isIgnoredPropertySymbol( prop, isClassInst )){ continue }
 
@@ -1496,9 +1541,9 @@ export function preScanType(
     visited        : Set<ts.Type> = new Set()
 ) 
 {
-    const flags = type.getFlags();
+    const flags = getTypeFlags( type );
 
-    if( visited.has( type )) 
+    if( visited.has( type ))
     {
         const hash = generateHash( type, checker );
         circularHashes.add( hash );
@@ -1508,68 +1553,62 @@ export function preScanType(
 
     visited.add( type );
 
-    const isUnion = !( flags & ts.TypeFlags.Boolean ) && ((( flags & ts.TypeFlags.Union ) !== 0 || type.isUnion()) && ( type as any ).types ) ? true : false;
-    const isIntersection = ((( flags & ts.TypeFlags.Intersection ) !== 0 || type.isIntersection()) && ( type as any ).types ) ? true : false;
+    const isUnion = !( flags & TypeFlags.Boolean ) && isUnionType( type );
+    const isIntersection = isIntersectionType( type );
 
-    if( isUnion ) 
+    if( isUnion || isIntersection )
     {
-        for( const t of ( type as ts.UnionType ).types ) 
+        for( const t of getUnionOrIntersectionTypes( type ))
         {
             preScanType( t, checker, counts, circularHashes, visited );
         }
     }
-    else if( isIntersection ) 
+    else if( isArrayType( checker, type ))
     {
-        for( const t of ( type as ts.IntersectionType ).types ) 
-        {
-            preScanType( t, checker, counts, circularHashes, visited );
-        }
-    }
-    else if( checker.isArrayType( type )) 
-    {
-        const elementType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const elementType = getTypeArguments( checker, type )[0] || getAnyType( checker );
         preScanType( elementType, checker, counts, circularHashes, visited );
     }
-    else if( checker.isTupleType( type )) 
+    else if( isTupleType( checker, type ))
     {
-        const elementTypes = ( type as ts.TypeReference ).typeArguments || [];
+        const elementTypes = getTypeArguments( checker, type );
 
-        for( const t of elementTypes ) 
+        for( const t of elementTypes )
         {
             preScanType( t, checker, counts, circularHashes, visited );
         }
     }
-    else if( flags & ts.TypeFlags.Object || type.isClassOrInterface()) 
+    else if( flags & TypeFlags.Object || isClassOrInterfaceType( type ))
     {
-        const name = type.getSymbol()?.name;
+        const name = typeSymbolName( type );
 
         if( name === 'Set' || name === 'ReadonlySet' )
         {
-            const elementType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+            const elementType = getTypeArguments( checker, type )[0] || getAnyType( checker );
             preScanType( elementType, checker, counts, circularHashes, visited );
         }
         else if( name === 'Map' || name === 'ReadonlyMap' )
         {
-            const keyType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
-            const valueType = ( type as ts.TypeReference ).typeArguments?.[1] || checker.getAnyType();
+            const mapTypeArgs = getTypeArguments( checker, type );
+            const keyType = mapTypeArgs[0] || getAnyType( checker );
+            const valueType = mapTypeArgs[1] || getAnyType( checker );
             preScanType( keyType, checker, counts, circularHashes, visited );
             preScanType( valueType, checker, counts, circularHashes, visited );
         }
         else if(
             name !== 'Date' && name !== 'URL' && name !== 'RegExp' && name !== 'Promise' && name !== 'Function' &&
             name !== 'File' && name !== 'Blob' &&
-            type.getCallSignatures().length === 0 && type.getConstructSignatures().length === 0 &&
+            getCallSignatures( type ).length === 0 && getConstructSignatures( type ).length === 0 &&
             ( !name || !BUFFER_LIKE.has( name )) &&
             resolveAmbientBuiltinName( type ) === undefined
-        ) 
+        )
         {
             const hash = generateHash( type, checker );
             counts.set( hash, ( counts.get( hash ) || 0 ) + 1 );
 
             const isClassInst = resolveClassIdentity( type ) !== undefined;
-            const props = checker.getPropertiesOfType( type );
+            const props = getPropertiesOfType( checker, type ) as ts.Symbol[];
 
-            for( const prop of props ) 
+            for( const prop of props )
             {
                 if( isIgnoredPropertySymbol( prop, isClassInst )){ continue }
 
@@ -1577,11 +1616,11 @@ export function preScanType(
                 preScanType( propType, checker, counts, circularHashes, visited );
             }
 
-            const stringIndexInfo = checker.getIndexInfoOfType( type, ts.IndexKind.String );
+            const stringIndexInfo = getIndexInfoOfType( checker, type, IndexKind.String );
 
             if( stringIndexInfo )
             {
-                preScanType( stringIndexInfo.type, checker, counts, circularHashes, visited );
+                preScanType( stringIndexInfo.valueType, checker, counts, circularHashes, visited );
             }
 
             for( const pInfo of getTemplateIndexInfos( type, checker ))
@@ -1770,8 +1809,8 @@ export function buildJsonSchema( type: ts.Type, checker: ts.TypeChecker, options
 
     if( Object.keys( defs ).length > 0 ) 
     {
-        const rootSymbol = type.getSymbol() || type.aliasSymbol;
-        const rootName = rootSymbol ? rootSymbol.getName() : 'Root';
+        const rootSymbol = getTypeSymbol( type ) || getAliasSymbol( type );
+        const rootName = rootSymbol ? getSymbolName( rootSymbol ) : 'Root';
         const rootHash = generateHash( type, checker );
         const rootDefName = `${rootName}_${rootHash}`;
 
@@ -1832,22 +1871,22 @@ function buildJsonSchemaRaw(
 {
     assertNotTypeParameter( type );
 
-    const flags = type.getFlags();
+    const flags = getTypeFlags( type );
 
-    if( visited.has( type )) 
+    if( visited.has( type ))
     {
         return { $ref : `#/$defs/${visited.get( type )}` };
     }
 
-    const isUnion = !( flags & ts.TypeFlags.Boolean ) && ((( flags & ts.TypeFlags.Union ) !== 0 || type.isUnion()) && ( type as any ).types ) ? true : false;
-    const isIntersection = ((( flags & ts.TypeFlags.Intersection ) !== 0 || type.isIntersection()) && ( type as any ).types ) ? true : false;
+    const isUnion = !( flags & TypeFlags.Boolean ) && isUnionType( type );
+    const isIntersection = isIntersectionType( type );
 
-    if( isUnion ) 
+    if( isUnion )
     {
         const typeHash = circularHashes.size > 0 ? generateHash( type, checker ) : '';
         const isCircularUnion = typeHash !== '' && circularHashes.has( typeHash );
-        const unionSymbol = type.aliasSymbol || type.getSymbol();
-        const unionDefName = `${unionSymbol ? unionSymbol.getName() : 'Union'}_${typeHash}`;
+        const unionSymbol = getAliasSymbol( type ) || getTypeSymbol( type );
+        const unionDefName = `${unionSymbol ? getSymbolName( unionSymbol ) : 'Union'}_${typeHash}`;
 
         if( isCircularUnion )
         {
@@ -1859,23 +1898,23 @@ function buildJsonSchemaRaw(
             visited.set( type, unionDefName );
         }
 
-        const types = ( type as ts.UnionType ).types;
+        const types = getUnionOrIntersectionTypes( type );
         const isBoolUnion = types.length === 2 &&
-            types.every( t => ( t.getFlags() & ts.TypeFlags.BooleanLiteral ) !== 0 );
+            types.every( t => ( getTypeFlags( t ) & TypeFlags.BooleanLiteral ) !== 0 );
 
         let unionSchema: any;
 
-        if( isBoolUnion ) 
+        if( isBoolUnion )
         {
             unionSchema = { type : 'boolean' };
         }
         else
         {
-            const boolLiterals = types.filter( t => ( t.getFlags() & ts.TypeFlags.BooleanLiteral ) !== 0 );
+            const boolLiterals = types.filter( t => ( getTypeFlags( t ) & TypeFlags.BooleanLiteral ) !== 0 );
 
             if( boolLiterals.length === 2 )
             {
-                const nonBoolTypes = types.filter( t => ( t.getFlags() & ts.TypeFlags.BooleanLiteral ) === 0 );
+                const nonBoolTypes = types.filter( t => ( getTypeFlags( t ) & TypeFlags.BooleanLiteral ) === 0 );
                 unionSchema = {
                     anyOf : [
                         ...nonBoolTypes.map( t => buildJsonSchemaInternal( t, checker, defs, visited, counts, circularHashes, options )),
@@ -1906,9 +1945,9 @@ function buildJsonSchemaRaw(
         return unionSchema;
     }
 
-    if( isIntersection ) 
+    if( isIntersection )
     {
-        const types = ( type as ts.IntersectionType ).types;
+        const types = getUnionOrIntersectionTypes( type );
         let baseSchema: any = {};
         const constraints: Record<string, any> = {};
         const nonTagArms: ts.Type[] = [];
@@ -2002,89 +2041,91 @@ function buildJsonSchemaRaw(
 
         for( const sub of nonTagArms )
         {
-            const sFlags = sub.getFlags();
+            const sFlags = getTypeFlags( sub );
+            const subSymName = typeSymbolName( sub );
 
-            if( sFlags & ts.TypeFlags.TemplateLiteral )
+            if( sFlags & TypeFlags.TemplateLiteral )
             {
                 baseSchema = {
                     type    : 'string',
                     pattern : buildTemplateLiteralRegex( sub as ts.TemplateLiteralType, false, checker )
                 };
             }
-            else if( sFlags & ts.TypeFlags.StringMapping )
+            else if( sFlags & TypeFlags.StringMapping )
             {
                 baseSchema = {
                     type    : 'string',
                     pattern : stringMappingPattern( sub, checker )
                 };
             }
-            else if( sFlags & ts.TypeFlags.String ) 
+            else if( sFlags & TypeFlags.String )
             {
                 baseSchema = { type : 'string' };
             }
-            else if( sFlags & ts.TypeFlags.Number ) 
+            else if( sFlags & TypeFlags.Number )
             {
                 baseSchema = { type : 'number' };
             }
-            else if( sFlags & ts.TypeFlags.BigInt ) 
+            else if( sFlags & TypeFlags.BigInt )
             {
                 baseSchema = { 'x-typescript-type' : 'bigint' };
             }
-            else if( sFlags & ts.TypeFlags.Boolean ) 
+            else if( sFlags & TypeFlags.Boolean )
             {
                 baseSchema = { type : 'boolean' };
             }
-            else if( sub.getSymbol()?.name === 'Date' ) 
+            else if( subSymName === 'Date' )
             {
                 baseSchema = { 'x-typescript-type' : 'Date' };
             }
-            else if( sub.getSymbol()?.name === 'URL' )
+            else if( subSymName === 'URL' )
             {
                 baseSchema = { type : 'string', format : 'uri', 'x-typescript-type' : 'URL' };
             }
-            else if( sub.getSymbol()?.name === 'RegExp' ) 
+            else if( subSymName === 'RegExp' )
             {
                 baseSchema = { 'x-typescript-type' : 'RegExp' };
             }
-            else if( sub.getSymbol()?.name === 'File' || sub.getSymbol()?.name === 'Blob' )
+            else if( subSymName === 'File' || subSymName === 'Blob' )
             {
-                baseSchema = { type : 'string', format : 'binary', 'x-typescript-type' : sub.getSymbol()!.name };
+                baseSchema = { type : 'string', format : 'binary', 'x-typescript-type' : subSymName };
             }
-            else if( sub.getSymbol()?.name === 'Set' || sub.getSymbol()?.name === 'ReadonlySet' ) 
+            else if( subSymName === 'Set' || subSymName === 'ReadonlySet' )
             {
-                const elementType = ( sub as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+                const elementType = getTypeArguments( checker, sub )[0] || getAnyType( checker );
                 baseSchema = {
                     'x-typescript-type' : 'Set',
                     items               : buildJsonSchemaInternal( elementType, checker, defs, visited, counts, circularHashes, options )
                 };
             }
-            else if( sub.getSymbol()?.name === 'Map' || sub.getSymbol()?.name === 'ReadonlyMap' ) 
+            else if( subSymName === 'Map' || subSymName === 'ReadonlyMap' )
             {
-                const keyType = ( sub as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
-                const valueType = ( sub as ts.TypeReference ).typeArguments?.[1] || checker.getAnyType();
+                const mapTypeArgs = getTypeArguments( checker, sub );
+                const keyType = mapTypeArgs[0] || getAnyType( checker );
+                const valueType = mapTypeArgs[1] || getAnyType( checker );
                 baseSchema = {
                     'x-typescript-type' : 'Map',
                     key                 : buildJsonSchemaInternal( keyType, checker, defs, visited, counts, circularHashes, options ),
                     value               : buildJsonSchemaInternal( valueType, checker, defs, visited, counts, circularHashes, options )
                 };
             }
-            else if( checker.isArrayType( sub )) 
+            else if( isArrayType( checker, sub ))
             {
-                const elementType = ( sub as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+                const elementType = getTypeArguments( checker, sub )[0] || getAnyType( checker );
                 baseSchema = { type : 'array', items : buildJsonSchemaInternal( elementType, checker, defs, visited, counts, circularHashes, options ) };
             }
-            else if(( sFlags & ts.TypeFlags.Object ) || sub.isClassOrInterface()) 
+            else if(( sFlags & TypeFlags.Object ) || isClassOrInterfaceType( sub ))
             {
                 memberSchemas.push( buildJsonSchemaInternal( sub, checker, defs, visited, counts, circularHashes, options ));
             }
         }
 
-        if( memberSchemas.length > 1 ) 
+        if( memberSchemas.length > 1 )
         {
             return { allOf : memberSchemas, ...constraints };
         }
 
-        if( memberSchemas.length === 1 ) 
+        if( memberSchemas.length === 1 )
         {
             return { ...memberSchemas[0], ...constraints };
         }
@@ -2097,37 +2138,37 @@ function buildJsonSchemaRaw(
         return { ...baseSchema, ...constraints };
     }
 
-    if( type.getSymbol()?.name === 'Date' ) 
+    const typeSymName = typeSymbolName( type );
+
+    if( typeSymName === 'Date' )
     {
         return { 'x-typescript-type' : 'Date' };
     }
 
-    if( type.getSymbol()?.name === 'URL' )
+    if( typeSymName === 'URL' )
     {
         return { type : 'string', format : 'uri', 'x-typescript-type' : 'URL' };
     }
 
-    if( type.getSymbol()?.name === 'RegExp' ) 
+    if( typeSymName === 'RegExp' )
     {
         return { 'x-typescript-type' : 'RegExp' };
     }
 
-    if( type.getSymbol()?.name === 'Promise' ) 
+    if( typeSymName === 'Promise' )
     {
         return { 'x-typescript-type' : 'Promise' };
     }
 
-    if( type.getSymbol()?.name === 'File' || type.getSymbol()?.name === 'Blob' )
+    if( typeSymName === 'File' || typeSymName === 'Blob' )
     {
-        return { type : 'string', format : 'binary', 'x-typescript-type' : type.getSymbol()!.name };
+        return { type : 'string', format : 'binary', 'x-typescript-type' : typeSymName };
     }
 
     {
-        const typedName = type.getSymbol()?.name;
-
-        if( typedName && BUFFER_LIKE.has( typedName )) 
+        if( typeSymName && BUFFER_LIKE.has( typeSymName ))
         {
-            return { 'x-typescript-type' : typedName };
+            return { 'x-typescript-type' : typeSymName };
         }
 
         const ambientName = resolveAmbientBuiltinName( type );
@@ -2138,9 +2179,9 @@ function buildJsonSchemaRaw(
         }
     }
 
-    if( type.getSymbol()?.name === 'Set' || type.getSymbol()?.name === 'ReadonlySet' ) 
+    if( typeSymName === 'Set' || typeSymName === 'ReadonlySet' )
     {
-        const elementType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const elementType = getTypeArguments( checker, type )[0] || getAnyType( checker );
 
         return {
             'x-typescript-type' : 'Set',
@@ -2148,10 +2189,11 @@ function buildJsonSchemaRaw(
         };
     }
 
-    if( type.getSymbol()?.name === 'Map' || type.getSymbol()?.name === 'ReadonlyMap' ) 
+    if( typeSymName === 'Map' || typeSymName === 'ReadonlyMap' )
     {
-        const keyType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
-        const valueType = ( type as ts.TypeReference ).typeArguments?.[1] || checker.getAnyType();
+        const mapTypeArgs = getTypeArguments( checker, type );
+        const keyType = mapTypeArgs[0] || getAnyType( checker );
+        const valueType = mapTypeArgs[1] || getAnyType( checker );
 
         return {
             'x-typescript-type' : 'Map',
@@ -2160,22 +2202,22 @@ function buildJsonSchemaRaw(
         };
     }
 
-    if( flags & ts.TypeFlags.Null ) 
+    if( flags & TypeFlags.Null )
     {
         return { type : 'null' };
     }
 
-    if( flags & ts.TypeFlags.Undefined || flags & ts.TypeFlags.Void ) 
+    if( flags & TypeFlags.Undefined || flags & TypeFlags.Void )
     {
         return { 'x-typescript-type' : 'undefined' };
     }
 
-    if( flags & ts.TypeFlags.Never )
+    if( flags & TypeFlags.Never )
     {
         return { not : {} };
     }
 
-    if( flags & ts.TypeFlags.TemplateLiteral )
+    if( flags & TypeFlags.TemplateLiteral )
     {
         return {
             type    : 'string',
@@ -2183,7 +2225,7 @@ function buildJsonSchemaRaw(
         };
     }
 
-    if( flags & ts.TypeFlags.StringMapping )
+    if( flags & TypeFlags.StringMapping )
     {
         return {
             type    : 'string',
@@ -2191,42 +2233,42 @@ function buildJsonSchemaRaw(
         };
     }
 
-    if( flags & ts.TypeFlags.String ) 
+    if( flags & TypeFlags.String )
     {
         return { type : 'string' };
     }
 
-    if( flags & ts.TypeFlags.Number ) 
+    if( flags & TypeFlags.Number )
     {
         return { type : 'number' };
     }
 
-    if( flags & ts.TypeFlags.BigInt ) 
+    if( flags & TypeFlags.BigInt )
     {
         return { 'x-typescript-type' : 'bigint' };
     }
 
-    if( flags & ts.TypeFlags.Boolean ) 
+    if( flags & TypeFlags.Boolean )
     {
         return { type : 'boolean' };
     }
 
-    if( type.isStringLiteral()) 
+    if( isStringLiteralType( type ))
     {
-        return { type : 'string', const : type.value };
+        return { type : 'string', const : ( type as any ).value };
     }
 
-    if( type.isNumberLiteral()) 
+    if( isNumberLiteralType( type ))
     {
-        return { type : 'number', const : type.value };
+        return { type : 'number', const : ( type as any ).value };
     }
 
-    if( flags & ts.TypeFlags.BigIntLiteral ) 
+    if( flags & TypeFlags.BigIntLiteral )
     {
         return { type : 'string', const : bigIntLiteralText( type ), 'x-typescript-type' : 'bigint' };
     }
 
-    if( flags & ts.TypeFlags.BooleanLiteral ) 
+    if( flags & TypeFlags.BooleanLiteral )
     {
         return { type : 'boolean', const : getBooleanLiteralValue( type, checker ) === true };
     }
@@ -2247,9 +2289,9 @@ function buildJsonSchemaRaw(
         };
     }
 
-    if( checker.isArrayType( type )) 
+    if( isArrayType( checker, type ))
     {
-        const elementType = ( type as ts.TypeReference ).typeArguments?.[0] || checker.getAnyType();
+        const elementType = getTypeArguments( checker, type )[0] || getAnyType( checker );
 
         return {
             type  : 'array',
@@ -2257,12 +2299,12 @@ function buildJsonSchemaRaw(
         };
     }
 
-    if( checker.isTupleType( type )) 
+    if( isTupleType( checker, type ))
     {
         const typeHash = circularHashes.size > 0 ? generateHash( type, checker ) : '';
         const isCircularTuple = typeHash !== '' && circularHashes.has( typeHash );
-        const tupleSymbol = type.aliasSymbol || type.getSymbol();
-        const tupleDefName = `${tupleSymbol ? tupleSymbol.getName() : 'Tuple'}_${typeHash}`;
+        const tupleSymbol = getAliasSymbol( type ) || getTypeSymbol( type );
+        const tupleDefName = `${tupleSymbol ? getSymbolName( tupleSymbol ) : 'Tuple'}_${typeHash}`;
 
         if( isCircularTuple )
         {
@@ -2301,7 +2343,7 @@ function buildJsonSchemaRaw(
                     type  : 'array',
                     items : fixedTypes.map(( t, i ) =>
                         buildJsonSchemaInternal(
-                            ( elementFlags[i] & ts.ElementFlags.Optional ) ? stripUndefinedFromUnion( t ) : t,
+                            ( elementFlags[i] & ElementFlags.Optional ) ? stripUndefinedFromUnion( t ) : t,
                             checker,
                             defs,
                             visited,
@@ -2330,7 +2372,7 @@ function buildJsonSchemaRaw(
                 type     : 'array',
                 items    : elementTypes.map(( t, i ) =>
                     buildJsonSchemaInternal(
-                        ( elementFlags[i] & ts.ElementFlags.Optional ) ? stripUndefinedFromUnion( t ) : t,
+                        ( elementFlags[i] & ElementFlags.Optional ) ? stripUndefinedFromUnion( t ) : t,
                         checker,
                         defs,
                         visited,
@@ -2357,31 +2399,31 @@ function buildJsonSchemaRaw(
         return tupleSchema;
     }
 
-    if( type.getCallSignatures().length > 0 || type.getConstructSignatures().length > 0 || typeSymbolName( type ) === 'Function' )
+    if( getCallSignatures( type ).length > 0 || getConstructSignatures( type ).length > 0 || typeSymbolName( type ) === 'Function' )
     {
         return { 'x-typescript-type' : 'Function' };
     }
 
-    if( flags & ts.TypeFlags.NonPrimitive )
+    if( flags & TypeFlags.NonPrimitive )
     {
         return { type : 'object' };
     }
 
     // Object types
-    if( flags & ts.TypeFlags.Object || type.isClassOrInterface()) 
+    if( flags & TypeFlags.Object || isClassOrInterfaceType( type ))
     {
-        const stringIndexInfo = checker.getIndexInfoOfType( type, ts.IndexKind.String );
-        const symbol = type.getSymbol() || type.aliasSymbol;
-        const name = symbol ? symbol.getName() : 'Object';
+        const stringIndexInfo = getIndexInfoOfType( checker, type, IndexKind.String );
+        const symbol = getTypeSymbol( type ) || getAliasSymbol( type );
+        const name = symbol ? getSymbolName( symbol ) : 'Object';
         const typeHash = generateHash( type, checker );
         const defName = `${name}_${typeHash}`;
 
-        if( defs[defName]) 
+        if( defs[defName])
         {
             return { $ref : `#/$defs/${defName}` };
         }
 
-        if( visited.has( type )) 
+        if( visited.has( type ))
         {
             return { $ref : `#/$defs/${defName}` };
         }
@@ -2391,13 +2433,13 @@ function buildJsonSchemaRaw(
         const properties: Record<string, any> = {};
         const required: string[] = [];
         const isClassInst = resolveClassIdentity( type ) !== undefined;
-        const rawProps = checker.getPropertiesOfType( type );
+        const rawProps = getPropertiesOfType( checker, type ) as ts.Symbol[];
         let hasInterfaceTags = false;
         const includedProps: ts.Symbol[] = [];
 
         for( const prop of rawProps )
         {
-            const pName = prop.getName();
+            const pName = getSymbolName( prop );
 
             if( isTagKey( pName ))
             {
@@ -2410,13 +2452,13 @@ function buildJsonSchemaRaw(
             includedProps.push( prop );
         }
 
-        const wireMap = buildWirePropertyMap( includedProps.map( p => p.getName()), options?.propertyCasing );
+        const wireMap = buildWirePropertyMap( includedProps.map( p => getSymbolName( p )), options?.propertyCasing );
 
         for( const prop of includedProps )
         {
-            const pName = prop.getName();
+            const pName = getSymbolName( prop );
             const wireName = wireMap.get( pName )!;
-            const isOptional = ( prop.flags & ts.SymbolFlags.Optional ) !== 0;
+            const isOptional = ( getSymbolFlags( prop ) & SymbolFlags.Optional ) !== 0;
             const propType = getPropertyType( type, prop, checker );
             const effectivePropType = isOptional ? stripUndefinedFromUnion( propType ) : propType;
             const propJsDoc = extractPropertyJsDocInfo( prop, checker );
@@ -2426,7 +2468,7 @@ function buildJsonSchemaRaw(
             applyJsDocMetadataToJsonSchema( propSchema, propJsDoc.metadata );
             properties[wireName] = propSchema;
 
-            if( !isOptional ) 
+            if( !isOptional )
             {
                 required.push( wireName );
             }
@@ -2451,9 +2493,9 @@ function buildJsonSchemaRaw(
             schemaObj.patternProperties = patternProperties;
         }
 
-        if( stringIndexInfo ) 
+        if( stringIndexInfo )
         {
-            schemaObj.additionalProperties = buildJsonSchemaInternal( stringIndexInfo.type, checker, defs, visited, counts, circularHashes, options );
+            schemaObj.additionalProperties = buildJsonSchemaInternal( stringIndexInfo.valueType, checker, defs, visited, counts, circularHashes, options );
         }
         else 
         {

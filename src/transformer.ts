@@ -1,4 +1,49 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ModuleKind,
+    NodeFlags,
+    SymbolFlags,
+    SyntaxKind,
+    TypeFlags,
+    factory,
+    getAliasedSymbol,
+    getImpliedNodeFormat,
+    getParent,
+    getResolvedSignature,
+    getReturnTypeOfSignature,
+    getSymbolAtLocation,
+    getSymbolDeclarations,
+    getSymbolFlags,
+    getSymbolValueDeclaration,
+    getTypeAtLocation,
+    getTypeFlags,
+    getTypeFromTypeNode,
+    getTypeId,
+    getUnionOrIntersectionTypes,
+    isArrowFunction,
+    isCallExpression,
+    isExpression,
+    isFunctionExpression,
+    isIdentifier,
+    isImportDeclaration,
+    isNamedImports,
+    isNamespaceImport,
+    isNoSubstitutionTemplateLiteral,
+    isObjectLiteralExpression,
+    isPropertyAccessExpression,
+    isPropertyAssignment,
+    isShorthandPropertyAssignment,
+    isSpreadAssignment,
+    isStringLiteral,
+    isStringLiteralType,
+    isUnionType,
+    isVariableDeclaration,
+    isVariableDeclarationList,
+    visitEachChild,
+    visitNode
+}
+    from './ts-compat.js';
 import { buildValidator, generateHash, buildJsonSchema, objectToAst } from './engine/resolver.js';
 export { buildValidator, generateHash, buildJsonSchema } from './engine/resolver.js';
 import { DOMAIN_SENTINELS, hoistEmitLocals } from './engine/hoister.js';
@@ -94,7 +139,7 @@ export function buildSerializer(
         map.set( resolvedHash, ast );
     }
 
-    return ts.factory.createIdentifier( `__ser_${resolvedHash}` );
+    return factory.createIdentifier( `__ser_${resolvedHash}` );
 }
 
 export function buildParser(
@@ -121,7 +166,7 @@ export function buildParser(
         map.set( resolvedHash, ast );
     }
 
-    return ts.factory.createIdentifier( `__parse_${resolvedHash}` );
+    return factory.createIdentifier( `__parse_${resolvedHash}` );
 }
 
 export function buildCloner(
@@ -141,7 +186,7 @@ export function buildCloner(
         map.set( resolvedHash, ast );
     }
 
-    return ts.factory.createIdentifier( `__clone_${resolvedHash}` );
+    return factory.createIdentifier( `__clone_${resolvedHash}` );
 }
 
 export function buildPruner(
@@ -161,7 +206,7 @@ export function buildPruner(
         map.set( resolvedHash, ast );
     }
 
-    return ts.factory.createIdentifier( `__prune_${resolvedHash}` );
+    return factory.createIdentifier( `__prune_${resolvedHash}` );
 }
 
 export function buildRandom(
@@ -181,7 +226,7 @@ export function buildRandom(
         map.set( resolvedHash, ast );
     }
 
-    return ts.factory.createIdentifier( `__rand_${resolvedHash}` );
+    return factory.createIdentifier( `__rand_${resolvedHash}` );
 }
 
 export function buildGuard(
@@ -212,7 +257,7 @@ export function buildGuard(
         map.set( resolvedHash, ast );
     }
 
-    return ts.factory.createIdentifier( `__is_${resolvedHash}` );
+    return factory.createIdentifier( `__is_${resolvedHash}` );
 }
 
 const TYPE_FUNCTIONS = [
@@ -245,34 +290,34 @@ function createDynamicUnionSelect(
     optsIdent : ts.Identifier
 ): ts.Expression
 {
-    const isObj = ts.factory.createBinaryExpression(
+    const isObj = factory.createBinaryExpression(
         optsIdent,
-        ts.SyntaxKind.AmpersandAmpersandToken,
-        ts.factory.createBinaryExpression(
-            ts.factory.createTypeOfExpression( optsIdent ),
-            ts.SyntaxKind.EqualsEqualsEqualsToken,
-            ts.factory.createStringLiteral( 'object' )
+        SyntaxKind.AmpersandAmpersandToken,
+        factory.createBinaryExpression(
+            factory.createTypeOfExpression( optsIdent ),
+            SyntaxKind.EqualsEqualsEqualsToken,
+            factory.createStringLiteral( 'object' )
         )
     );
-    const isDeclOrder = ts.factory.createBinaryExpression(
-        ts.factory.createPropertyAccessExpression( optsIdent, 'unionResolution' ),
-        ts.SyntaxKind.EqualsEqualsEqualsToken,
-        ts.factory.createStringLiteral( 'declaration-order' )
+    const isDeclOrder = factory.createBinaryExpression(
+        factory.createPropertyAccessExpression( optsIdent, 'unionResolution' ),
+        SyntaxKind.EqualsEqualsEqualsToken,
+        factory.createStringLiteral( 'declaration-order' )
     );
 
-    return ts.factory.createConditionalExpression(
-        ts.factory.createBinaryExpression( isObj, ts.SyntaxKind.AmpersandAmpersandToken, isDeclOrder ),
-        ts.factory.createToken( ts.SyntaxKind.QuestionToken ),
+    return factory.createConditionalExpression(
+        factory.createBinaryExpression( isObj, SyntaxKind.AmpersandAmpersandToken, isDeclOrder ),
+        factory.createToken( SyntaxKind.QuestionToken ),
         declRef,
-        ts.factory.createToken( ts.SyntaxKind.ColonToken ),
+        factory.createToken( SyntaxKind.ColonToken ),
         specRef
     );
 }
 
 function runtimeCall( runtimeNs: string, method: string, args: ts.Expression[]): ts.CallExpression
 {
-    return ts.factory.createCallExpression(
-        ts.factory.createPropertyAccessExpression( ts.factory.createIdentifier( runtimeNs ), method ),
+    return factory.createCallExpression(
+        factory.createPropertyAccessExpression( factory.createIdentifier( runtimeNs ), method ),
         undefined,
         args
     );
@@ -286,18 +331,18 @@ function visitArgOrUndefined(
 {
     const arg = args[index];
 
-    if( !arg ){ return ts.factory.createIdentifier( 'undefined' ) }
+    if( !arg ){ return factory.createIdentifier( 'undefined' ) }
 
-    return ts.visitNode( arg, visitor ) as ts.Expression;
+    return visitNode( arg, visitor ) as ts.Expression;
 }
 
 function getPropName( prop: ts.ObjectLiteralElementLike ): string | undefined
 {
     if( !prop.name ){ return undefined }
 
-    if( ts.isIdentifier( prop.name )){ return prop.name.text }
+    if( isIdentifier( prop.name )){ return prop.name.text }
 
-    if( ts.isStringLiteral( prop.name )){ return prop.name.text }
+    if( isStringLiteral( prop.name )){ return prop.name.text }
 
     return undefined;
 }
@@ -308,7 +353,7 @@ function isUndefinedLiteral( expr: ts.Expression | undefined ): boolean
 
     const unwrapped = unwrapExpression( expr );
 
-    return ts.isIdentifier( unwrapped ) && unwrapped.text === 'undefined';
+    return isIdentifier( unwrapped ) && unwrapped.text === 'undefined';
 }
 
 function resolveIdentifierDecl(
@@ -318,20 +363,21 @@ function resolveIdentifierDecl(
 {
     try
     {
-        let sym = checker.getSymbolAtLocation( ident );
+        let sym = getSymbolAtLocation( checker, ident );
 
-        if( sym && ( sym.flags & ts.SymbolFlags.Alias ))
+        if( sym && ( getSymbolFlags( sym ) & SymbolFlags.Alias ))
         {
-            sym = checker.getAliasedSymbol( sym );
+            sym = getAliasedSymbol( checker, sym );
         }
 
-        const decl = sym?.valueDeclaration || sym?.declarations?.[0];
+        const decl = getSymbolValueDeclaration( sym ) || getSymbolDeclarations( sym )[0];
+        const parent = decl ? getParent( decl ) : undefined;
 
-        if( decl && ts.isVariableDeclaration( decl ) && decl.parent && ts.isVariableDeclarationList( decl.parent ))
+        if( decl && isVariableDeclaration( decl ) && parent && isVariableDeclarationList( parent ))
         {
             return {
                 decl,
-                isConst : ( decl.parent.flags & ts.NodeFlags.Const ) !== 0
+                isConst : ( parent.flags & NodeFlags.Const ) !== 0
             };
         }
     }
@@ -350,9 +396,9 @@ function resolveOptionsObjectLiteral(
 
     const unwrapped = unwrapExpression( optsArg );
 
-    if( ts.isObjectLiteralExpression( unwrapped )){ return unwrapped }
+    if( isObjectLiteralExpression( unwrapped )){ return unwrapped }
 
-    if( ts.isIdentifier( unwrapped ))
+    if( isIdentifier( unwrapped ))
     {
         const resolved = resolveIdentifierDecl( unwrapped, checker );
 
@@ -360,7 +406,7 @@ function resolveOptionsObjectLiteral(
         {
             const init = unwrapExpression( resolved.decl.initializer );
 
-            if( ts.isObjectLiteralExpression( init )){ return init }
+            if( isObjectLiteralExpression( init )){ return init }
         }
     }
 
@@ -378,7 +424,7 @@ function assertNotMutableCompileOptions(
 
     const unwrapped = unwrapExpression( optsArg );
 
-    if( !ts.isIdentifier( unwrapped )){ return }
+    if( !isIdentifier( unwrapped )){ return }
 
     const resolved = resolveIdentifierDecl( unwrapped, checker );
 
@@ -386,14 +432,14 @@ function assertNotMutableCompileOptions(
 
     const init = unwrapExpression( resolved.decl.initializer );
 
-    if( ts.isStringLiteral( init ) || ts.isNoSubstitutionTemplateLiteral( init ))
+    if( isStringLiteral( init ) || isNoSubstitutionTemplateLiteral( init ))
     {
         throw new Error(
             `@webergency-utils/typechecker: Compile-time mode/target option passed to ${fnName}<T>() must use 'const' or an inline string literal, not mutable 'let' or 'var'.`
         );
     }
 
-    if( ts.isObjectLiteralExpression( init ))
+    if( isObjectLiteralExpression( init ))
     {
         for( const prop of init.properties )
         {
@@ -413,17 +459,17 @@ function isStringOnlyType( expr: ts.Expression, checker: ts.TypeChecker ): boole
 {
     try
     {
-        const t = checker.getTypeAtLocation( expr );
+        const t = getTypeAtLocation( checker, expr );
 
-        if( !t || ( t.flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never )) !== 0 )
+        if( !t || ( getTypeFlags( t ) & ( TypeFlags.Any | TypeFlags.Unknown | TypeFlags.Never )) !== 0 )
         {
             return false;
         }
 
-        const arms = typeof t.isUnion === 'function' && t.isUnion() ? t.types : [t];
-        const nonUndefined = arms.filter( a => ( a.flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void )) === 0 );
+        const arms = isUnionType( t ) ? getUnionOrIntersectionTypes( t ) : [t];
+        const nonUndefined = arms.filter( a => ( getTypeFlags( a ) & ( TypeFlags.Undefined | TypeFlags.Void )) === 0 );
 
-        return nonUndefined.length > 0 && nonUndefined.every( a => ( a.flags & ts.TypeFlags.StringLike ) !== 0 );
+        return nonUndefined.length > 0 && nonUndefined.every( a => ( getTypeFlags( a ) & TypeFlags.StringLike ) !== 0 );
     }
     catch
     {
@@ -438,22 +484,22 @@ function extractStringValue(
 {
     if( !exprOrProp ){ return undefined }
 
-    if( ts.isStringLiteral( exprOrProp as ts.Node ) || ts.isNoSubstitutionTemplateLiteral( exprOrProp as ts.Node ))
+    if( isStringLiteral( exprOrProp as ts.Node ) || isNoSubstitutionTemplateLiteral( exprOrProp as ts.Node ))
     {
         return ( exprOrProp as ts.StringLiteral ).text;
     }
 
-    if( ts.isPropertyAssignment( exprOrProp as ts.ObjectLiteralElementLike ))
+    if( isPropertyAssignment( exprOrProp as ts.ObjectLiteralElementLike ))
     {
         const pa = exprOrProp as ts.PropertyAssignment;
         const init = unwrapExpression( pa.initializer );
 
-        if( ts.isStringLiteral( init ) || ts.isNoSubstitutionTemplateLiteral( init ))
+        if( isStringLiteral( init ) || isNoSubstitutionTemplateLiteral( init ))
         {
             return init.text;
         }
 
-        if( ts.isIdentifier( init ) && checker )
+        if( isIdentifier( init ) && checker )
         {
             const resolved = resolveIdentifierDecl( init, checker );
 
@@ -464,18 +510,18 @@ function extractStringValue(
         {
             try
             {
-                const t = checker.getTypeAtLocation( pa.initializer );
+                const t = getTypeAtLocation( checker, pa.initializer );
 
-                if( t && typeof t.isStringLiteral === 'function' && t.isStringLiteral())
+                if( t && isStringLiteralType( t ))
                 {
-                    return t.value;
+                    return ( t as any ).value;
                 }
             }
             catch
             { /* ignore */ }
         }
     }
-    else if( ts.isShorthandPropertyAssignment( exprOrProp as ts.ObjectLiteralElementLike ))
+    else if( isShorthandPropertyAssignment( exprOrProp as ts.ObjectLiteralElementLike ))
     {
         const shorthand = exprOrProp as ts.ShorthandPropertyAssignment;
 
@@ -487,27 +533,27 @@ function extractStringValue(
 
             try
             {
-                const t = checker.getTypeAtLocation( shorthand.name );
+                const t = getTypeAtLocation( checker, shorthand.name );
 
-                if( t && typeof t.isStringLiteral === 'function' && t.isStringLiteral())
+                if( t && isStringLiteralType( t ))
                 {
-                    return t.value;
+                    return ( t as any ).value;
                 }
             }
             catch
             { /* ignore */ }
         }
     }
-    else if( ts.isExpression( exprOrProp as ts.Node ))
+    else if( isExpression( exprOrProp as ts.Node ))
     {
         const unwrapped = unwrapExpression( exprOrProp as ts.Expression );
 
-        if( ts.isStringLiteral( unwrapped ) || ts.isNoSubstitutionTemplateLiteral( unwrapped ))
+        if( isStringLiteral( unwrapped ) || isNoSubstitutionTemplateLiteral( unwrapped ))
         {
             return unwrapped.text;
         }
 
-        if( ts.isIdentifier( unwrapped ) && checker )
+        if( isIdentifier( unwrapped ) && checker )
         {
             const resolved = resolveIdentifierDecl( unwrapped, checker );
 
@@ -518,11 +564,11 @@ function extractStringValue(
         {
             try
             {
-                const t = checker.getTypeAtLocation( exprOrProp as ts.Expression );
+                const t = getTypeAtLocation( checker, exprOrProp as ts.Expression );
 
-                if( t && typeof t.isStringLiteral === 'function' && t.isStringLiteral())
+                if( t && isStringLiteralType( t ))
                 {
-                    return t.value;
+                    return ( t as any ).value;
                 }
             }
             catch
@@ -549,7 +595,7 @@ function extractCompileTimeEnumProp<T extends string>(
 
         if( !name || !propNames.includes( name )){ continue }
 
-        if( ts.isPropertyAssignment( prop ) && isUndefinedLiteral( prop.initializer ))
+        if( isPropertyAssignment( prop ) && isUndefinedLiteral( prop.initializer ))
         {
             continue;
         }
@@ -605,7 +651,7 @@ function parseUnionResolution(
 
     if( objLit )
     {
-        needsRuntimeGuard = objLit.properties.some( ts.isSpreadAssignment );
+        needsRuntimeGuard = objLit.properties.some( isSpreadAssignment );
     }
     else if( optsArg && !isUndefinedLiteral( optsArg ) && !isStringOnlyType( optsArg, checker ))
     {
@@ -666,7 +712,7 @@ function parseSerializerOptions(
             fnName,
             checker
         );
-        needsRuntimeGuard = objLit.properties.some( ts.isSpreadAssignment );
+        needsRuntimeGuard = objLit.properties.some( isSpreadAssignment );
     }
     else if( optsArg && !isUndefinedLiteral( optsArg ))
     {
@@ -733,7 +779,7 @@ function parseParseOptions(
             fnName,
             checker
         );
-        needsRuntimeGuard = objLit.properties.some( ts.isSpreadAssignment );
+        needsRuntimeGuard = objLit.properties.some( isSpreadAssignment );
     }
     else if( optsArg && !isUndefinedLiteral( optsArg ))
     {
@@ -776,29 +822,29 @@ function mayUseSourceExtractors( optsArg: ts.Expression | undefined, checker: ts
 
     if( isUndefinedLiteral( unwrapped )){ return false }
 
-    if( ts.isStringLiteral( unwrapped ) || ts.isNoSubstitutionTemplateLiteral( unwrapped )){ return false }
+    if( isStringLiteral( unwrapped ) || isNoSubstitutionTemplateLiteral( unwrapped )){ return false }
 
-    if( ts.isObjectLiteralExpression( unwrapped ))
+    if( isObjectLiteralExpression( unwrapped ))
     {
         for( const prop of unwrapped.properties )
         {
-            if( ts.isSpreadAssignment( prop )){ return true }
+            if( isSpreadAssignment( prop )){ return true }
 
-            if( !ts.isPropertyAssignment( prop ) && !ts.isShorthandPropertyAssignment( prop )){ continue }
+            if( !isPropertyAssignment( prop ) && !isShorthandPropertyAssignment( prop )){ continue }
 
-            const key = ts.isIdentifier( prop.name )
+            const key = isIdentifier( prop.name )
                 ? prop.name.text
-                : ( ts.isStringLiteral( prop.name ) ? prop.name.text : undefined );
+                : ( isStringLiteral( prop.name ) ? prop.name.text : undefined );
 
             if( key !== 'from' ){ continue }
 
-            if( ts.isShorthandPropertyAssignment( prop )){ return true }
+            if( isShorthandPropertyAssignment( prop )){ return true }
 
             const val = unwrapExpression( prop.initializer );
 
             if( isUndefinedLiteral( val )){ continue }
 
-            if( ts.isArrowFunction( val ) || ts.isFunctionExpression( val )){ continue }
+            if( isArrowFunction( val ) || isFunctionExpression( val )){ continue }
 
             const extracted = extractStringValue( val, checker );
 
@@ -822,30 +868,30 @@ function mayUseSourceExtractors( optsArg: ts.Expression | undefined, checker: ts
     return true;
 }
 
-function isCommonJsEmit( sourceFile: ts.SourceFile, program: ts.Program ): boolean
+function isCommonJsEmit( sourceFile: ts.SourceFile, program: any ): boolean
 {
     const mod = program.getCompilerOptions().module;
 
     if(
-        mod === ts.ModuleKind.CommonJS ||
-        mod === ts.ModuleKind.AMD ||
-        mod === ts.ModuleKind.UMD ||
-        mod === ts.ModuleKind.System
+        mod === ModuleKind.CommonJS ||
+        mod === ModuleKind.AMD ||
+        mod === ModuleKind.UMD ||
+        mod === ModuleKind.System
     )
     {
         return true;
     }
 
-    const implied = ( sourceFile as { impliedNodeFormat? : ts.ModuleKind }).impliedNodeFormat;
+    const implied = getImpliedNodeFormat( sourceFile );
 
-    return implied === ts.ModuleKind.CommonJS;
+    return implied === ModuleKind.CommonJS;
 }
 
 function createSourcesRef(): ts.Expression
 {
-    return ts.factory.createPropertyAccessExpression(
-        ts.factory.createIdentifier( DOMAIN_SENTINELS.sources ),
-        ts.factory.createIdentifier( 'ALL_SOURCES' )
+    return factory.createPropertyAccessExpression(
+        factory.createIdentifier( DOMAIN_SENTINELS.sources ),
+        factory.createIdentifier( 'ALL_SOURCES' )
     );
 }
 
@@ -865,7 +911,7 @@ function parseJsonSchemaOptions(
 
     if( objLit )
     {
-        if( objLit.properties.some( ts.isSpreadAssignment ))
+        if( objLit.properties.some( isSpreadAssignment ))
         {
             throw new Error(
                 '@webergency-utils/typechecker: jsonSchema<T>() options are evaluated entirely at compile time and cannot contain dynamic spread properties.'
@@ -902,16 +948,25 @@ function parseJsonSchemaOptions(
     );
 }
 
-export default function transformer( program: ts.Program, config?: TransformerConfig )
+function resolveProgramChecker( program: any ): ts.TypeChecker
 {
-    const checker = program.getTypeChecker();
+    if( program?.checker ){ return program.checker }
+
+    if( typeof program?.getProject === 'function' ){ return program.getProject().checker }
+
+    return program.getTypeChecker();
+}
+
+export default function transformer( program: ts.Program | any, config?: TransformerConfig )
+{
+    const checker = resolveProgramChecker( program );
 
     if( !config?.skipDiagnostics )
     {
         installStaticConstraintDiagnostics( program );
     }
 
-    return ( context: ts.TransformationContext ) =>
+    return ( context?: ts.TransformationContext ) =>
     {
         return ( sourceFile: ts.SourceFile ) =>
         {
@@ -932,7 +987,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
 
             const getTypeHash = ( type: ts.Type ): string =>
             {
-                const typeId = ( type as any ).id;
+                const typeId = getTypeId( type );
 
                 if( typeof typeId === 'number' )
                 {
@@ -951,9 +1006,9 @@ export default function transformer( program: ts.Program, config?: TransformerCo
 
             for( const statement of sourceFile.statements )
             {
-                if( !ts.isImportDeclaration( statement )){ continue }
+                if( !isImportDeclaration( statement )){ continue }
 
-                const moduleName = ts.isStringLiteral( statement.moduleSpecifier )
+                const moduleName = isStringLiteral( statement.moduleSpecifier )
                     ? statement.moduleSpecifier.text
                     : '';
 
@@ -966,7 +1021,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
 
                 const bindings = statement.importClause?.namedBindings;
 
-                if( bindings && ts.isNamedImports( bindings ))
+                if( bindings && isNamedImports( bindings ))
                 {
                     for( const element of bindings.elements )
                     {
@@ -978,7 +1033,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                         }
                     }
                 }
-                else if( bindings && ts.isNamespaceImport( bindings ))
+                else if( bindings && isNamespaceImport( bindings ))
                 {
                     helperNamespaces.set( bindings.name.text, bindings );
                 }
@@ -986,41 +1041,43 @@ export default function transformer( program: ts.Program, config?: TransformerCo
 
             const visitor = ( node: ts.Node ): ts.Node =>
             {
-                if( ts.isImportDeclaration( node ))
+                if( isImportDeclaration( node ))
                 {
                     return node;
                 }
 
-                if( ts.isCallExpression( node ))
+                if( isCallExpression( node ))
                 {
                     let fnName: string | undefined;
 
-                    if( ts.isIdentifier( node.expression ))
+                    if( isIdentifier( node.expression ))
                     {
                         const entry = helperBindings.get( node.expression.text );
 
                         if( entry )
                         {
-                            const sym = checker.getSymbolAtLocation( node.expression );
+                            const sym = getSymbolAtLocation( checker, node.expression );
+                            const symDecls = getSymbolDeclarations( sym );
 
-                            if( !sym?.declarations?.length || sym.declarations.includes( entry.decl ))
+                            if( !symDecls.length || symDecls.includes( entry.decl ))
                             {
                                 fnName = entry.importedName;
                             }
                         }
                     }
                     else if(
-                        ts.isPropertyAccessExpression( node.expression ) &&
-                        ts.isIdentifier( node.expression.expression )
+                        isPropertyAccessExpression( node.expression ) &&
+                        isIdentifier( node.expression.expression )
                     )
                     {
                         const nsDecl = helperNamespaces.get( node.expression.expression.text );
 
                         if( nsDecl )
                         {
-                            const sym = checker.getSymbolAtLocation( node.expression.expression );
+                            const sym = getSymbolAtLocation( checker, node.expression.expression );
+                            const symDecls = getSymbolDeclarations( sym );
 
-                            if( !sym?.declarations?.length || sym.declarations.includes( nsDecl ))
+                            if( !symDecls.length || symDecls.includes( nsDecl ))
                             {
                                 fnName = node.expression.name.text;
                             }
@@ -1034,19 +1091,19 @@ export default function transformer( program: ts.Program, config?: TransformerCo
 
                         if( typeArg )
                         {
-                            const rawType = checker.getTypeFromTypeNode( typeArg );
+                            const rawType = getTypeFromTypeNode( checker, typeArg );
                             type = wrapTypeNodeWithJsDoc( typeArg, rawType, checker );
                         }
                         else if( INFER_VALUE_ARG_FUNCTIONS.has( fnName ) && node.arguments.length >= 1 )
                         {
                             if( fnName === 'clone' || fnName === 'prune' )
                             {
-                                const sig = checker.getResolvedSignature( node );
-                                type = sig ? sig.getReturnType() : checker.getTypeAtLocation( node.arguments[0]);
+                                const sig = getResolvedSignature( checker, node );
+                                type = sig ? getReturnTypeOfSignature( checker, sig ) : getTypeAtLocation( checker, node.arguments[0]);
                             }
                             else
                             {
-                                type = checker.getTypeAtLocation( node.arguments[0]);
+                                type = getTypeAtLocation( checker, node.arguments[0]);
                             }
                         }
 
@@ -1064,13 +1121,13 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                 const visitedOpts = needsRuntimeGuard
                                     ? runtimeCall( DOMAIN_SENTINELS.serialize, 'checkSerializeOptions', [
                                         rawVisitedOpts,
-                                        ts.factory.createStringLiteral( options.mode || 'strip' ),
-                                        ts.factory.createStringLiteral( options.format || 'json' ),
-                                        ts.factory.createStringLiteral( options.unionResolution || 'specificity' ),
+                                        factory.createStringLiteral( options.mode || 'strip' ),
+                                        factory.createStringLiteral( options.format || 'json' ),
+                                        factory.createStringLiteral( options.unionResolution || 'specificity' ),
                                         options.propertyCasing
-                                            ? ts.factory.createStringLiteral( options.propertyCasing )
-                                            : ts.factory.createIdentifier( 'undefined' ),
-                                        ts.factory.createStringLiteral( options.bigintAs || 'string' )
+                                            ? factory.createStringLiteral( options.propertyCasing )
+                                            : factory.createIdentifier( 'undefined' ),
+                                        factory.createStringLiteral( options.bigintAs || 'string' )
                                     ])
                                     : rawVisitedOpts;
 
@@ -1086,7 +1143,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     return runtimeCall( DOMAIN_SENTINELS.serialize, 'safeSerialize', [ serRef, inputVisitorResult, visitedOpts ]);
                                 }
 
-                                return ts.factory.createCallExpression( serRef, undefined, [ inputVisitorResult, visitedOpts ]);
+                                return factory.createCallExpression( serRef, undefined, [ inputVisitorResult, visitedOpts ]);
                             }
 
                             if( fnName === 'parse' || fnName === 'parser' || fnName === 'safeParse' )
@@ -1099,12 +1156,12 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                 const visitedOpts = needsRuntimeGuard
                                     ? runtimeCall( DOMAIN_SENTINELS.parse, 'checkParseOptions', [
                                         rawVisitedOpts,
-                                        ts.factory.createStringLiteral( options.mode || 'strip' ),
-                                        ts.factory.createStringLiteral( options.from || 'json' ),
-                                        ts.factory.createStringLiteral( options.unionResolution || 'specificity' ),
+                                        factory.createStringLiteral( options.mode || 'strip' ),
+                                        factory.createStringLiteral( options.from || 'json' ),
+                                        factory.createStringLiteral( options.unionResolution || 'specificity' ),
                                         options.propertyCasing
-                                            ? ts.factory.createStringLiteral( options.propertyCasing )
-                                            : ts.factory.createIdentifier( 'undefined' )
+                                            ? factory.createStringLiteral( options.propertyCasing )
+                                            : factory.createIdentifier( 'undefined' )
                                     ])
                                     : rawVisitedOpts;
 
@@ -1120,7 +1177,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     return runtimeCall( DOMAIN_SENTINELS.parse, 'safeParse', [ parseRef, inputVisitorResult, visitedOpts ]);
                                 }
 
-                                return ts.factory.createCallExpression( parseRef, undefined, [ inputVisitorResult, visitedOpts ]);
+                                return factory.createCallExpression( parseRef, undefined, [ inputVisitorResult, visitedOpts ]);
                             }
 
                             if( fnName === 'jsonSchema' )
@@ -1144,13 +1201,13 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     schemasCache.set( schemaKey, objectToAst( schemaObj ));
                                 }
 
-                                return ts.factory.createCallExpression(
-                                    ts.factory.createPropertyAccessExpression(
-                                        ts.factory.createIdentifier( 'globalThis' ),
-                                        ts.factory.createIdentifier( 'structuredClone' )
+                                return factory.createCallExpression(
+                                    factory.createPropertyAccessExpression(
+                                        factory.createIdentifier( 'globalThis' ),
+                                        factory.createIdentifier( 'structuredClone' )
                                     ),
                                     undefined,
-                                    [ts.factory.createIdentifier( `__schema_${schemaKey}` )]
+                                    [factory.createIdentifier( `__schema_${schemaKey}` )]
                                 );
                             }
 
@@ -1174,10 +1231,10 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                         buildValidator( type, checker, validatorCache, hash, customFns, 'declaration-order' );
                                     }
 
-                                    const optsIdent = ts.factory.createIdentifier( '__tcOpts' );
+                                    const optsIdent = factory.createIdentifier( '__tcOpts' );
                                     const selectedVal = createDynamicUnionSelect(
-                                        ts.factory.createIdentifier( `__val_${hash}` ),
-                                        ts.factory.createIdentifier( `__val_${declKey}` ),
+                                        factory.createIdentifier( `__val_${hash}` ),
+                                        factory.createIdentifier( `__val_${declKey}` ),
                                         optsIdent
                                     );
                                     let bodyCall: ts.CallExpression;
@@ -1188,7 +1245,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                         const args: ts.Expression[] = [
                                             selectedVal,
                                             optsIdent,
-                                            guardRef ?? ts.factory.createIdentifier( 'undefined' ),
+                                            guardRef ?? factory.createIdentifier( 'undefined' ),
                                             createSourcesRef()
                                         ];
                                         bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, 'createValidator', args );
@@ -1201,18 +1258,18 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                         bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, 'createStandardSchema', stdArgs );
                                     }
 
-                                    const iife = ts.factory.createParenthesizedExpression(
-                                        ts.factory.createArrowFunction(
+                                    const iife = factory.createParenthesizedExpression(
+                                        factory.createArrowFunction(
                                             undefined,
                                             undefined,
-                                            [ts.factory.createParameterDeclaration( undefined, undefined, optsIdent )],
+                                            [factory.createParameterDeclaration( undefined, undefined, optsIdent )],
                                             undefined,
-                                            ts.factory.createToken( ts.SyntaxKind.EqualsGreaterThanToken ),
+                                            factory.createToken( SyntaxKind.EqualsGreaterThanToken ),
                                             bodyCall
                                         )
                                     );
 
-                                    return ts.factory.createCallExpression( iife, undefined, [optionsArg]);
+                                    return factory.createCallExpression( iife, undefined, [optionsArg]);
                                 }
 
                                 const valKey = unionResolution === 'declaration-order' ? `${hash}_decl` : hash;
@@ -1222,7 +1279,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     buildValidator( type, checker, validatorCache, hash, customFns, unionResolution );
                                 }
 
-                                const validatorRef = ts.factory.createIdentifier( `__val_${valKey}` );
+                                const validatorRef = factory.createIdentifier( `__val_${valKey}` );
 
                                 if( fnName === 'validator' )
                                 {
@@ -1230,7 +1287,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     const args: ts.Expression[] = [
                                         validatorRef,
                                         optionsArg,
-                                        guardRef ?? ts.factory.createIdentifier( 'undefined' ),
+                                        guardRef ?? factory.createIdentifier( 'undefined' ),
                                         createSourcesRef()
                                     ];
 
@@ -1254,7 +1311,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     {
                                         const inputArg = visitArgOrUndefined( node.arguments, 0, visitor );
 
-                                        return ts.factory.createCallExpression( guardRef, undefined, [inputArg]);
+                                        return factory.createCallExpression( guardRef, undefined, [inputArg]);
                                     }
                                 }
 
@@ -1277,32 +1334,32 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                         buildValidator( type, checker, validatorCache, hash, customFns, 'declaration-order' );
                                     }
 
-                                    const valIdent = ts.factory.createIdentifier( '__tcVal' );
-                                    const optsIdent = ts.factory.createIdentifier( '__tcOpts' );
+                                    const valIdent = factory.createIdentifier( '__tcVal' );
+                                    const optsIdent = factory.createIdentifier( '__tcOpts' );
                                     const selectedVal = createDynamicUnionSelect(
-                                        ts.factory.createIdentifier( `__val_${hash}` ),
-                                        ts.factory.createIdentifier( `__val_${declKey}` ),
+                                        factory.createIdentifier( `__val_${hash}` ),
+                                        factory.createIdentifier( `__val_${declKey}` ),
                                         optsIdent
                                     );
                                     const callArgs = needsSources
                                         ? [ selectedVal, valIdent, optsIdent, createSourcesRef() ]
                                         : [ selectedVal, valIdent, optsIdent ];
                                     const bodyCall = runtimeCall( DOMAIN_SENTINELS.validators, fnName, callArgs );
-                                    const iife = ts.factory.createParenthesizedExpression(
-                                        ts.factory.createArrowFunction(
+                                    const iife = factory.createParenthesizedExpression(
+                                        factory.createArrowFunction(
                                             undefined,
                                             undefined,
                                             [
-                                                ts.factory.createParameterDeclaration( undefined, undefined, valIdent ),
-                                                ts.factory.createParameterDeclaration( undefined, undefined, optsIdent )
+                                                factory.createParameterDeclaration( undefined, undefined, valIdent ),
+                                                factory.createParameterDeclaration( undefined, undefined, optsIdent )
                                             ],
                                             undefined,
-                                            ts.factory.createToken( ts.SyntaxKind.EqualsGreaterThanToken ),
+                                            factory.createToken( SyntaxKind.EqualsGreaterThanToken ),
                                             bodyCall
                                         )
                                     );
 
-                                    return ts.factory.createCallExpression( iife, undefined, [ inputArg, optionsArg ]);
+                                    return factory.createCallExpression( iife, undefined, [ inputArg, optionsArg ]);
                                 }
 
                                 const valKey = unionResolution === 'declaration-order' ? `${hash}_decl` : hash;
@@ -1312,7 +1369,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                                     buildValidator( type, checker, validatorCache, hash, customFns, unionResolution );
                                 }
 
-                                const validatorRef = ts.factory.createIdentifier( `__val_${valKey}` );
+                                const validatorRef = factory.createIdentifier( `__val_${valKey}` );
                                 const callArgs = needsSources
                                     ? [ validatorRef, inputArg, optionsArg, createSourcesRef() ]
                                     : [ validatorRef, inputArg, optionsArg ];
@@ -1331,7 +1388,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
 
                                 const inputArg = visitArgOrUndefined( node.arguments, 0, visitor );
 
-                                return ts.factory.createCallExpression( cloneRef, undefined, [inputArg]);
+                                return factory.createCallExpression( cloneRef, undefined, [inputArg]);
                             }
 
                             if( fnName === 'prune' || fnName === 'pruner' )
@@ -1345,7 +1402,7 @@ export default function transformer( program: ts.Program, config?: TransformerCo
 
                                 const inputArg = visitArgOrUndefined( node.arguments, 0, visitor );
 
-                                return ts.factory.createCallExpression( pruneRef, undefined, [inputArg]);
+                                return factory.createCallExpression( pruneRef, undefined, [inputArg]);
                             }
 
                             if( fnName === 'random' || fnName === 'randomGenerator' )
@@ -1362,16 +1419,16 @@ export default function transformer( program: ts.Program, config?: TransformerCo
 
                                 const rngExpr = runtimeCall( DOMAIN_SENTINELS.random, 'createRng', seedArgs );
 
-                                return ts.factory.createCallExpression( randRef, undefined, [rngExpr]);
+                                return factory.createCallExpression( randRef, undefined, [rngExpr]);
                             }
                         }
                     }
                 }
 
-                return ts.visitEachChild( node, visitor, context );
+                return visitEachChild( node, visitor, context );
             };
 
-            const transformedFile = ts.visitNode( sourceFile, visitor ) as ts.SourceFile;
+            const transformedFile = visitNode( sourceFile, visitor ) as ts.SourceFile;
 
             return hoistEmitLocals(
                 transformedFile,

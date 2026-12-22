@@ -1,17 +1,37 @@
-import ts from 'typescript';
+import type ts from 'typescript';
 import * as fs from 'fs';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { createRequire } from 'module';
 import transformerSource from '../../src/transformer.js';
+import
+{
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    getDefaultSession,
+    isTs7,
+    ts as rawTs
+}
+    from '../../src/ts-compat.js';
 
 const require = createRequire( import.meta.url );
 
-const COMPILER_OPTIONS: ts.CompilerOptions =
+const COMPILER_OPTIONS: Record<string, any> =
 {
-    target           : ts.ScriptTarget.ES2022,
-    module           : ts.ModuleKind.NodeNext,
-    moduleResolution : ts.ModuleResolutionKind.NodeNext,
+    target           : ScriptTarget.ES2022,
+    module           : ModuleKind.NodeNext,
+    moduleResolution : ModuleResolutionKind.NodeNext,
+    strict           : true,
+    skipLibCheck     : true,
+    types            : ['node']
+};
+
+const CJS_COMPILER_OPTIONS: Record<string, any> =
+{
+    target           : ScriptTarget.ES2022,
+    module           : ModuleKind.CommonJS,
+    moduleResolution : ModuleResolutionKind.Node10,
     strict           : true,
     skipLibCheck     : true,
     types            : ['node']
@@ -23,7 +43,7 @@ const distCjsTransformerPath = path.resolve( './dist/transformer.cjs' );
 /**
  * Get transformer instance from built ESM artifact (dist/transformer.js) if present.
  */
-export function getEsmTransformer( program: ts.Program ): ( context: ts.TransformationContext ) => ( sourceFile: ts.SourceFile ) => ts.SourceFile
+export function getEsmTransformer( program: ts.Program | any ): ( context?: ts.TransformationContext ) => ( sourceFile: ts.SourceFile ) => ts.SourceFile
 {
     if( fs.existsSync( distEsmTransformerPath ))
     {
@@ -39,7 +59,7 @@ export function getEsmTransformer( program: ts.Program ): ( context: ts.Transfor
 /**
  * Get transformer instance from built CJS artifact (dist/transformer.cjs) if present.
  */
-export function getCjsTransformer( program: ts.Program ): ( context: ts.TransformationContext ) => ( sourceFile: ts.SourceFile ) => ts.SourceFile
+export function getCjsTransformer( program: ts.Program | any ): ( context?: ts.TransformationContext ) => ( sourceFile: ts.SourceFile ) => ts.SourceFile
 {
     if( fs.existsSync( distCjsTransformerPath ))
     {
@@ -52,7 +72,7 @@ export function getCjsTransformer( program: ts.Program ): ( context: ts.Transfor
     return transformerSource( program );
 }
 
-const defaultHost = ts.createCompilerHost( COMPILER_OPTIONS );
+const defaultHost = isTs7 ? undefined : rawTs!.createCompilerHost( COMPILER_OPTIONS );
 const libSourceFileCache = new Map<string, ts.SourceFile>();
 
 function normalizeFsPath( p: string ): string
@@ -65,7 +85,12 @@ export function getCachedCompilerHost(
     virtualFiles?: Map<string, string>
 ): ts.CompilerHost
 {
-    const baseHost = options === COMPILER_OPTIONS ? defaultHost : ts.createCompilerHost( options );
+    if( isTs7 )
+    {
+        throw new Error( 'getCachedCompilerHost is only supported on TypeScript 5/6; use createCompatSession().createProgram() on TS 7.1+.' );
+    }
+
+    const baseHost = options === COMPILER_OPTIONS ? defaultHost! : rawTs!.createCompilerHost( options );
     const normVirtual = virtualFiles
         ? new Map<string, string>( Array.from( virtualFiles.entries(), ([ k, v ]) => [ normalizeFsPath( k ), v ]))
         : undefined;
@@ -78,7 +103,7 @@ export function getCachedCompilerHost(
 
             if( normVirtual && normVirtual.has( norm ))
             {
-                return ts.createSourceFile( fileName, normVirtual.get( norm )!, languageVersion, true );
+                return rawTs!.createSourceFile( fileName, normVirtual.get( norm )!, languageVersion, true );
             }
 
             if( norm.includes( 'node_modules/typescript/lib/' ))
@@ -126,27 +151,36 @@ export function compileAndTransform( sourceCode: string, tempName: string, mode:
     const virtualFiles = new Map<string, string>();
     virtualFiles.set( file, sourceCode );
 
-    const opts = mode === 'cjs'
-        ? {
-            target           : ts.ScriptTarget.ES2022,
-            module           : ts.ModuleKind.CommonJS,
-            moduleResolution : ts.ModuleResolutionKind.Node10,
-            strict           : true,
-            skipLibCheck     : true,
-            types            : ['node']
+    const opts = mode === 'cjs' ? CJS_COMPILER_OPTIONS : COMPILER_OPTIONS;
+    const session = getDefaultSession();
+    const compatProg = session.createProgram({
+        rootNames       : [file],
+        compilerOptions : opts,
+        files           : virtualFiles
+    });
+
+    try
+    {
+        const sourceFile = compatProg.getSourceFile( file );
+
+        if( !sourceFile ){ throw new Error( `Could not load ${file}` ) }
+
+        const tf = mode === 'cjs' ? getCjsTransformer( compatProg.program ) : getEsmTransformer( compatProg.program );
+        const result = session.transformNodes([sourceFile], tf( undefined ));
+
+        try
+        {
+            return session.printFile( result.transformed[0]);
         }
-        : COMPILER_OPTIONS;
-
-    const host = getCachedCompilerHost( opts, virtualFiles );
-    const program = ts.createProgram([file], opts, host );
-    const sourceFile = program.getSourceFile( file );
-
-    if( !sourceFile ){ throw new Error( `Could not load ${file}` ) }
-
-    const tf = mode === 'cjs' ? getCjsTransformer( program ) : getEsmTransformer( program );
-    const result = ts.transform( sourceFile, [tf]);
-
-    return ts.createPrinter().printFile( result.transformed[0]);
+        finally
+        {
+            result.dispose();
+        }
+    }
+    finally
+    {
+        compatProg.dispose();
+    }
 }
 
 /**
@@ -162,16 +196,8 @@ export function emitWithTransformer(
 
     fs.mkdirSync( dir, { recursive : true });
 
-    const opts: ts.CompilerOptions = mode === 'cjs'
-        ? {
-            target           : ts.ScriptTarget.ES2022,
-            module           : ts.ModuleKind.CommonJS,
-            moduleResolution : ts.ModuleResolutionKind.Node10,
-            strict           : true,
-            skipLibCheck     : true,
-            types            : ['node']
-        }
-        : COMPILER_OPTIONS;
+    const opts = mode === 'cjs' ? CJS_COMPILER_OPTIONS : COMPILER_OPTIONS;
+    const session = getDefaultSession();
 
     try
     {
@@ -181,20 +207,29 @@ export function emitWithTransformer(
         }
 
         const entry = path.join( dir, 'main.ts' );
-        const host = getCachedCompilerHost( opts );
-        const program = ts.createProgram([entry], opts, host );
-        let output = '';
-        const tf = mode === 'cjs' ? getCjsTransformer( program ) : getEsmTransformer( program );
+        const compatProg = session.createProgram({
+            rootNames       : [entry],
+            compilerOptions : opts
+        });
 
-        program.emit(
-            program.getSourceFile( entry ),
-            ( _fileName, text ) => { output = text },
-            undefined,
-            false,
-            { before : [tf]}
-        );
+        try
+        {
+            let output = '';
+            const tf = mode === 'cjs' ? getCjsTransformer( compatProg.program ) : getEsmTransformer( compatProg.program );
+            const runTf = tf( undefined );
 
-        return output;
+            compatProg.emitTransformed({
+                files     : [entry],
+                transform : ( sf ) => runTf( sf ),
+                writeFile : ( _fileName, text ) => { output = text }
+            });
+
+            return output;
+        }
+        finally
+        {
+            compatProg.dispose();
+        }
     }
     finally
     {

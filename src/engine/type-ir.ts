@@ -1,4 +1,21 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    TypeFlags,
+    getBooleanLiteralValue,
+    getCallSignatures,
+    getConstructSignatures,
+    getTypeArguments,
+    getTypeFlags,
+    getUnionOrIntersectionTypes,
+    isArrayType,
+    isIntersectionType,
+    isNumberLiteralType,
+    isStringLiteralType,
+    isTupleType,
+    isUnionType
+}
+    from '../ts-compat.js';
 import
 {
     BUFFER_LIKE,
@@ -79,15 +96,15 @@ function classifyTypeIr( type: ts.Type, checker: ts.TypeChecker ): Omit<
     'getProps' | 'getStringIndexType' | 'getNumberIndexType' | 'getTemplateIndexInfos' | 'getTuple' | 'getNullableUnionClassification'
 >
 {
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
     const symbolName = typeSymbolName( type );
 
-    if( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown ))
+    if( flags & ( TypeFlags.Any | TypeFlags.Unknown ))
     {
         return { type, kind : 'any', flags, symbolName };
     }
 
-    if( flags & ts.TypeFlags.Never )
+    if( flags & TypeFlags.Never )
     {
         return { type, kind : 'never', flags, symbolName };
     }
@@ -97,80 +114,78 @@ function classifyTypeIr( type: ts.Type, checker: ts.TypeChecker ): Omit<
         return { type, kind : 'enum', flags, symbolName };
     }
 
-    if( typeof type.isUnion === 'function' && type.isUnion() && !( flags & ts.TypeFlags.Boolean ))
+    if( isUnionType( type ) && !( flags & TypeFlags.Boolean ))
     {
         return { type, kind : 'union', flags, symbolName };
     }
 
-    if( typeof type.isIntersection === 'function' && type.isIntersection())
+    if( isIntersectionType( type ))
     {
         return { type, kind : 'intersection', flags, symbolName };
     }
 
-    if( typeof type.isStringLiteral === 'function' && type.isStringLiteral())
+    if( isStringLiteralType( type ))
     {
-        return { type, kind : 'literal-string', flags, symbolName, literalValue : type.value };
+        return { type, kind : 'literal-string', flags, symbolName, literalValue : ( type as any ).value };
     }
 
-    if( typeof type.isNumberLiteral === 'function' && type.isNumberLiteral())
+    if( isNumberLiteralType( type ))
     {
-        return { type, kind : 'literal-number', flags, symbolName, literalValue : type.value };
+        return { type, kind : 'literal-number', flags, symbolName, literalValue : ( type as any ).value };
     }
 
-    if( flags & ts.TypeFlags.BigIntLiteral )
+    if( flags & TypeFlags.BigIntLiteral )
     {
         const text = bigIntLiteralText( type );
 
         return { type, kind : 'literal-bigint', flags, symbolName, literalText : text };
     }
 
-    if(( flags & ts.TypeFlags.BooleanLiteral ) && !( flags & ts.TypeFlags.Boolean ))
+    if(( flags & TypeFlags.BooleanLiteral ) && !( flags & TypeFlags.Boolean ))
     {
-        const val = ( type as any ).intrinsicName === 'true';
+        const val = getBooleanLiteralValue( type, checker ) === true;
 
         return { type, kind : 'literal-boolean', flags, symbolName, literalValue : val };
     }
 
-    if( flags & ts.TypeFlags.TemplateLiteral )
+    if( flags & TypeFlags.TemplateLiteral )
     {
         return {
             type,
             kind          : 'template-literal',
             flags,
             symbolName,
-            templateRegex : buildTemplateLiteralRegex( type as ts.TemplateLiteralType )
+            templateRegex : buildTemplateLiteralRegex( type as ts.TemplateLiteralType, false, checker )
         };
     }
 
-    if( flags & ( ts.TypeFlags.String | ts.TypeFlags.StringMapping )){ return { type, kind : 'string', flags, symbolName } }
+    if( flags & ( TypeFlags.String | TypeFlags.StringMapping )){ return { type, kind : 'string', flags, symbolName } }
 
-    if( flags & ts.TypeFlags.Number ){ return { type, kind : 'number', flags, symbolName } }
+    if( flags & TypeFlags.Number ){ return { type, kind : 'number', flags, symbolName } }
 
-    if( flags & ts.TypeFlags.Boolean ){ return { type, kind : 'boolean', flags, symbolName } }
+    if( flags & TypeFlags.Boolean ){ return { type, kind : 'boolean', flags, symbolName } }
 
-    if( flags & ts.TypeFlags.BigInt ){ return { type, kind : 'bigint', flags, symbolName } }
+    if( flags & TypeFlags.BigInt ){ return { type, kind : 'bigint', flags, symbolName } }
 
-    if( flags & ( ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol ))
+    if( flags & ( TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol ))
     {
         return { type, kind : 'symbol', flags, symbolName };
     }
 
-    if( flags & ts.TypeFlags.Void ){ return { type, kind : 'void', flags, symbolName } }
+    if( flags & TypeFlags.Void ){ return { type, kind : 'void', flags, symbolName } }
 
-    if( flags & ts.TypeFlags.Undefined ){ return { type, kind : 'undefined', flags, symbolName } }
+    if( flags & TypeFlags.Undefined ){ return { type, kind : 'undefined', flags, symbolName } }
 
-    if( flags & ts.TypeFlags.Null ){ return { type, kind : 'null', flags, symbolName } }
+    if( flags & TypeFlags.Null ){ return { type, kind : 'null', flags, symbolName } }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( type ))
+    if( isTupleType( checker, type ))
     {
         return { type, kind : 'tuple', flags, symbolName };
     }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( type ))
+    if( isArrayType( checker, type ))
     {
-        const typeArgs = ( checker as any ).getTypeArguments?.( type as ts.TypeReference )
-            || ( type as ts.TypeReference ).typeArguments
-            || [];
+        const typeArgs = getTypeArguments( checker, type );
 
         return { type, kind : 'array', flags, symbolName, elementType : typeArgs[0] };
     }
@@ -189,18 +204,14 @@ function classifyTypeIr( type: ts.Type, checker: ts.TypeChecker ): Omit<
 
     if( symbolName === 'Set' || symbolName === 'ReadonlySet' )
     {
-        const typeArgs = ( type as ts.TypeReference ).typeArguments
-            || ( checker as any ).getTypeArguments?.( type as ts.TypeReference )
-            || [];
+        const typeArgs = getTypeArguments( checker, type );
 
         return { type, kind : 'set', flags, symbolName, elementType : typeArgs[0] };
     }
 
     if( symbolName === 'Map' || symbolName === 'ReadonlyMap' )
     {
-        const typeArgs = ( type as ts.TypeReference ).typeArguments
-            || ( checker as any ).getTypeArguments?.( type as ts.TypeReference )
-            || [];
+        const typeArgs = getTypeArguments( checker, type );
 
         return { type, kind : 'map', flags, symbolName, keyType : typeArgs[0], valueType : typeArgs[1] };
     }
@@ -212,8 +223,8 @@ function classifyTypeIr( type: ts.Type, checker: ts.TypeChecker ): Omit<
 
     if(
         symbolName === 'Function' ||
-        ( typeof type.getCallSignatures === 'function' && type.getCallSignatures().length > 0 ) ||
-        ( typeof type.getConstructSignatures === 'function' && type.getConstructSignatures().length > 0 )
+        getCallSignatures( type ).length > 0 ||
+        getConstructSignatures( type ).length > 0
     )
     {
         return { type, kind : 'function', flags, symbolName };
@@ -298,7 +309,7 @@ export function resolveTypeIr( type: ts.Type, checker: ts.TypeChecker ): TypeIrN
         {
             if( !cachedNullableUnion )
             {
-                const arms = typeof type.isUnion === 'function' && type.isUnion() ? type.types : [];
+                const arms = isUnionType( type ) ? getUnionOrIntersectionTypes( type ) : [];
                 cachedNullableUnion = classifyNullableUnion( arms );
             }
 

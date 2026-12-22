@@ -1,36 +1,70 @@
 import { describe, it, expect } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptKind,
+    ScriptTarget,
+    getDefaultSession,
+    isClassDeclaration,
+    isFunctionDeclaration,
+    isIdentifier,
+    isImportDeclaration,
+    isNamedImports,
+    isNamespaceImport,
+    isVariableStatement
+}
+    from '../src/ts-compat.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import transformer from '../src/transformer.js';
 
-import { getCachedCompilerHost } from './helpers/compile.js';
 
 describe( 'Transformer Call Expression Replacements', () => 
 {
-    function compileAndTransform( sourceCode: string ): string 
+    function compileAndTransform( sourceCode: string ): string
     {
         const tempFile = path.resolve( './temp_test_file.ts' );
         const virtualFiles = new Map<string, string>();
         virtualFiles.set( tempFile, sourceCode );
 
         const opts = {
-            target           : ts.ScriptTarget.ES2022,
-            module           : ts.ModuleKind.NodeNext,
-            moduleResolution : ts.ModuleResolutionKind.NodeNext,
+            target           : ScriptTarget.ES2022,
+            module           : ModuleKind.NodeNext,
+            moduleResolution : ModuleResolutionKind.NodeNext,
             skipLibCheck     : true
         };
 
-        const host = getCachedCompilerHost( opts, virtualFiles );
-        const program = ts.createProgram([tempFile], opts, host );
-        const sourceFile = program.getSourceFile( tempFile );
+        const session = getDefaultSession();
+        const compatProg = session.createProgram({
+            rootNames       : [tempFile],
+            compilerOptions : opts,
+            files           : virtualFiles
+        });
 
-        if( !sourceFile ) { throw new Error( 'Could not load source file' ) }
+        try
+        {
+            const sourceFile = compatProg.getSourceFile( tempFile );
 
-        const result = ts.transform( sourceFile, [transformer( program )]);
-        const printer = ts.createPrinter();
+            if( !sourceFile ) { throw new Error( 'Could not load source file' ) }
 
-        return printer.printFile( result.transformed[0]);
+            const runTf = transformer( compatProg.program )( undefined );
+            const result = session.transformNodes([sourceFile], runTf );
+
+            try
+            {
+                return session.printFile( result.transformed[0]);
+            }
+            finally
+            {
+                result.dispose();
+            }
+        }
+        finally
+        {
+            compatProg.dispose();
+        }
     }
 
     it( 'should transform validate with a string ValidationMode', () => 
@@ -190,9 +224,9 @@ describe( 'Transformer Call Expression Replacements', () =>
             const res = validate<Member>({ username: "  TOM  ", joined: "2026-05-17T19:55:00.000Z", code: "abc" });
         `;
         const compiled = compileAndTransform( code );
-        expect( compiled ).toContain( 'v = v.trim();' );
-        expect( compiled ).toContain( 'v = v.toLowerCase();' );
-        expect( compiled ).toContain( 'v = __tc_coerceQueryDate(v);' );
+        expect( compiled ).toMatch( /v\s*=\s*v\.trim\(\);/ );
+        expect( compiled ).toMatch( /v\s*=\s*v\.toLowerCase\(\);/ );
+        expect( compiled ).toMatch( /v\s*=\s*__tc_coerceQueryDate\(v\);/ );
         expect( compiled ).toContain( 'v = customSuffix(v);' );
     });
 
@@ -617,58 +651,77 @@ describe( 'Transformer Call Expression Replacements', () =>
         virtualFiles.set( tempFile, sourceCode );
 
         const opts = {
-            target       : ts.ScriptTarget.ES2022,
+            target       : ScriptTarget.ES2022,
             module,
             skipLibCheck : true
         };
-        const host = getCachedCompilerHost( opts, virtualFiles );
-        const program = ts.createProgram([tempFile], opts, host );
-        const sourceFile = program.getSourceFile( tempFile );
+        const compatProg = getDefaultSession().createProgram({
+            rootNames       : [tempFile],
+            compilerOptions : opts,
+            files           : virtualFiles
+        });
 
-        if( !sourceFile ){ throw new Error( 'Could not load source file' ) }
-
-        let emitted = '';
-
-        program.emit( sourceFile, ( fileName, text ) =>
+        try
         {
-            if( fileName.endsWith( '.js' )){ emitted = text }
-        }, undefined, false, { before : [transformer( program )] });
+            let emitted = '';
+            const runTf = transformer( compatProg.program )( undefined );
+            compatProg.emitTransformed({
+                files     : [tempFile],
+                transform : ( sf ) => runTf( sf ),
+                writeFile : ( fileName, text ) =>
+                {
+                    if( fileName.endsWith( '.js' )){ emitted = text }
+                }
+            });
 
-        return emitted;
+            return emitted;
+        }
+        finally
+        {
+            compatProg.dispose();
+        }
     }
 
     function topLevelBindings( compiled: string ): string[]
     {
-        const file = ts.createSourceFile( 'out.ts', compiled, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS );
-        const names: string[] = [];
+        const handle = getDefaultSession().createSourceFile( 'out.ts', compiled, ScriptTarget.Latest, ScriptKind.TS );
 
-        for( const statement of file.statements )
+        try
         {
-            if( ts.isVariableStatement( statement ))
+            const names: string[] = [];
+
+            for( const statement of handle.sourceFile.statements )
             {
-                for( const decl of statement.declarationList.declarations )
+                if( isVariableStatement( statement ))
                 {
-                    if( ts.isIdentifier( decl.name )){ names.push( decl.name.text ) }
+                    for( const decl of statement.declarationList.declarations )
+                    {
+                        if( isIdentifier( decl.name )){ names.push( decl.name.text ) }
+                    }
+                }
+                else if(( isFunctionDeclaration( statement ) || isClassDeclaration( statement )) && statement.name )
+                {
+                    names.push( statement.name.text );
+                }
+                else if( isImportDeclaration( statement ))
+                {
+                    const bindings = statement.importClause?.namedBindings;
+
+                    if( bindings && isNamespaceImport( bindings )){ names.push( bindings.name.text ) }
+
+                    if( bindings && isNamedImports( bindings ))
+                    {
+                        for( const element of bindings.elements ){ names.push( element.name.text ) }
+                    }
                 }
             }
-            else if(( ts.isFunctionDeclaration( statement ) || ts.isClassDeclaration( statement )) && statement.name )
-            {
-                names.push( statement.name.text );
-            }
-            else if( ts.isImportDeclaration( statement ))
-            {
-                const bindings = statement.importClause?.namedBindings;
 
-                if( bindings && ts.isNamespaceImport( bindings )){ names.push( bindings.name.text ) }
-
-                if( bindings && ts.isNamedImports( bindings ))
-                {
-                    for( const element of bindings.elements ){ names.push( element.name.text ) }
-                }
-            }
+            return names;
         }
-
-        return names;
+        finally
+        {
+            handle.dispose();
+        }
     }
 
     it( 'should not redeclare a validators name already bound by user code', () =>
@@ -757,7 +810,7 @@ describe( 'Transformer Call Expression Replacements', () =>
             import { validate } from '../src/index.js';
             export const r = validate<number>(1);
         `;
-        const emitted = compileAndEmit( code, ts.ModuleKind.CommonJS );
+        const emitted = compileAndEmit( code, ModuleKind.CommonJS );
 
         // The user import is elided once calls become synthesized nodes, so the emit must not rely on it.
         expect( emitted ).toContain( 'require("@webergency-utils/typechecker/runtime/validators")' );

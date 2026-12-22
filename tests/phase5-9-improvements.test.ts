@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    getDefaultSession,
+    getTypeAtLocation,
+    isInterfaceDeclaration
+}
+    from '../src/ts-compat.js';
 import * as path from 'path';
 import { emitAndImport } from './helpers/compile.js';
 import {
@@ -701,20 +708,21 @@ describe( 'Phases 5–9 Next-Gen Improvements', () =>
                     tplMap: TplMap;
                 }
             `;
-            const sf = ts.createSourceFile( 'ir-test.ts', code, ts.ScriptTarget.Latest );
-            const defaultHost = ts.createCompilerHost({});
-            const origGetSf = defaultHost.getSourceFile.bind( defaultHost );
-            defaultHost.getSourceFile = ( f, l ) => f === 'ir-test.ts' ? sf : origGetSf( f, l );
-            const program = ts.createProgram([ 'ir-test.ts' ], { strict : true }, defaultHost );
-            const checker = program.getTypeChecker();
+            const compatProg = getDefaultSession().createProgram({
+                rootNames       : [ 'ir-test.ts' ],
+                compilerOptions : { strict : true },
+                files           : new Map([[ 'ir-test.ts', code ]])
+            });
+            const sf = compatProg.getSourceFile( 'ir-test.ts' )!;
+            const checker = compatProg.checker;
 
             let ifaceType: ts.Type | undefined;
 
             for( const stmt of sf.statements )
             {
-                if( ts.isInterfaceDeclaration( stmt ) && stmt.name.text === 'AllKinds' )
+                if( isInterfaceDeclaration( stmt ) && stmt.name.text === 'AllKinds' )
                 {
-                    ifaceType = checker.getTypeAtLocation( stmt );
+                    ifaceType = getTypeAtLocation( checker, stmt );
                 }
             }
 

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-22
+
+### Added
+- **Native TypeScript 5/6 + TypeScript 7.1+ support (`@webergency-utils/typechecker/ts-compat`)**:
+  - Added the `@webergency-utils/typechecker/ts-compat` compatibility layer abstracting TS 5/6 compiler APIs and TS 7.1+ (Go/native IPC) APIs behind one unified surface (`createCompatSession`, `getDefaultSession`, `CompatProgram`, `factory`, `SyntaxKind`, `TypeFlags`, `NodeFlags`, `SymbolFlags`, AST guards, type/symbol/JSDoc helpers, printing, transpiling, and `emitTransformed`).
+  - Migrated `transformer.ts`, `unplugin.ts`, and all compiler engine modules (`src/engine/*`) to `ts-compat` so the AOT transformer, bundler plugins, and generators run natively on TypeScript 5.x, 6.x, and 7.1+ (TypeScript 7.0.x is explicitly unsupported).
+  - Updated `transformer(program, config)` to accept raw TS 5/6 `ts.Program`, raw TS 7.1 `Program`, or `CompatProgram`, and added optional `dispose()` on `BundlerTransformerController` for releasing TS 7.1 snapshots.
+  - Classic `tsserver` language service plugin (`@webergency-utils/typechecker/plugin`) and `ts-patch` integration remain TypeScript 5/6 only; `installStaticConstraintDiagnostics` safely returns `[]` on TS 7.1.
+  - Added CI test matrix coverage for both TypeScript 6 and TypeScript 7.1 alongside TypeScript 5.7.
+
+### Fixed
+- Preserved `'Type<Union>'` error labels on native enum unions in `parse-generator` and `serializer-generator` (via `tagSyntheticUnionLabel`) so `toZodIssues()` and `assert ↔ parse` parity stay consistent when `typeToString` succeeds on synthetic unions.
+
 ## [0.12.2] - 2026-12-22
 
 ### Changed

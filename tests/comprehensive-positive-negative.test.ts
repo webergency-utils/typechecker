@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import * as path from 'path';
-import ts from 'typescript';
+import type ts from 'typescript';
+import { isTs7, ts as rawTs } from '../src/ts-compat.js';
 import { emitAndImport, emitAndRequire } from './helpers/compile.js';
 import
 {
@@ -1695,7 +1696,7 @@ describe( 'Comprehensive Positive & Negative Verification Suite', () =>
             expect( createBundlerTransformer()).toBeDefined();
 
             // IDE Language Service plugin factory
-            const pluginFactory = initPlugin({ typescript : ts });
+            const pluginFactory = initPlugin({ typescript : rawTs as typeof ts });
             expect( typeof pluginFactory.create ).toBe( 'function' );
         });
     });
@@ -1864,7 +1865,7 @@ describe( 'Comprehensive Positive & Negative Verification Suite', () =>
             const transformed = bundler.transform( validMacroSource, virtualFile );
             expect( transformed ).not.toBeNull();
             expect( transformed!.code ).toMatch( /__is_[a-z0-9]+\(/ );
-            expect( transformed!.code ).toContain( 'typeof v === "string"' );
+            expect( transformed!.code ).toMatch( /typeof v === ['"]string['"]/ );
             expect( transformed!.map ).not.toBeNull();
             bundler.invalidate( virtualFile );
 
@@ -1872,41 +1873,44 @@ describe( 'Comprehensive Positive & Negative Verification Suite', () =>
             expect( bundler.transform( 'export const x = 1;', '/app/src/plain.ts' )).toBeNull();
 
             // IDE Language Service plugin: positive (no error on valid literal) & negative (diagnostic 90001 on invalid literal)
-            const ideFile = path.resolve( './src/__virtual_ide_e2e__.ts' );
-            const normIdeFile = ideFile.replace( /\\/g, '/' );
-            const isIdeFile = ( fileName: string ) => path.resolve( fileName ).replace( /\\/g, '/' ) === normIdeFile;
-            const ideSource = `
+            if( !isTs7 && rawTs )
+            {
+                const ideFile = path.resolve( './src/__virtual_ide_e2e__.ts' );
+                const normIdeFile = ideFile.replace( /\\/g, '/' );
+                const isIdeFile = ( fileName: string ) => path.resolve( fileName ).replace( /\\/g, '/' ) === normIdeFile;
+                const ideSource = `
                 import type { Minimum } from './index.js';
                 type AdultAge = number & Minimum<18>;
                 export const validAge: AdultAge = 25;
                 export const invalidAge: AdultAge = 12;
             `;
-            const sourceFile = ts.createSourceFile( ideFile, ideSource, ts.ScriptTarget.ES2022, true );
-            const defaultHost = ts.createCompilerHost({ target : ts.ScriptTarget.ES2022, module : ts.ModuleKind.ESNext, moduleResolution : ts.ModuleResolutionKind.Bundler, strict : true });
-            const customHost: ts.CompilerHost = {
-                ...defaultHost,
-                getSourceFile : ( fileName, languageVersion ) => ( isIdeFile( fileName ) ? sourceFile : defaultHost.getSourceFile( fileName, languageVersion )),
-                fileExists    : fileName => ( isIdeFile( fileName ) ? true : defaultHost.fileExists( fileName )),
-                readFile      : fileName => ( isIdeFile( fileName ) ? ideSource : defaultHost.readFile( fileName ))
-            };
-            const program = ts.createProgram([ ideFile ], { target : ts.ScriptTarget.ES2022, module : ts.ModuleKind.ESNext, moduleResolution : ts.ModuleResolutionKind.Bundler, strict : true }, customHost );
-            const baseLs = {
-                getSemanticDiagnostics : () => [],
-                getProgram             : () => program
-            } as unknown as ts.LanguageService;
+                const sourceFile = rawTs.createSourceFile( ideFile, ideSource, rawTs.ScriptTarget.ES2022, true );
+                const defaultHost = rawTs.createCompilerHost({ target : rawTs.ScriptTarget.ES2022, module : rawTs.ModuleKind.ESNext, moduleResolution : rawTs.ModuleResolutionKind.Bundler, strict : true });
+                const customHost: ts.CompilerHost = {
+                    ...defaultHost,
+                    getSourceFile : ( fileName, languageVersion ) => ( isIdeFile( fileName ) ? sourceFile : defaultHost.getSourceFile( fileName, languageVersion )),
+                    fileExists    : fileName => ( isIdeFile( fileName ) ? true : defaultHost.fileExists( fileName )),
+                    readFile      : fileName => ( isIdeFile( fileName ) ? ideSource : defaultHost.readFile( fileName ))
+                };
+                const program = rawTs.createProgram([ ideFile ], { target : rawTs.ScriptTarget.ES2022, module : rawTs.ModuleKind.ESNext, moduleResolution : rawTs.ModuleResolutionKind.Bundler, strict : true }, customHost );
+                const baseLs = {
+                    getSemanticDiagnostics : () => [],
+                    getProgram             : () => program
+                } as unknown as ts.LanguageService;
 
-            const plugin = initPlugin({ typescript : ts }).create({
-                languageService     : baseLs,
-                languageServiceHost : {} as ts.LanguageServiceHost,
-                project             : {} as any,
-                serverHost          : {} as any,
-                config              : {}
-            });
+                const plugin = initPlugin({ typescript : rawTs as typeof ts }).create({
+                    languageService     : baseLs,
+                    languageServiceHost : {} as ts.LanguageServiceHost,
+                    project             : {} as any,
+                    serverHost          : {} as any,
+                    config              : {}
+                });
 
-            const diags = plugin.getSemanticDiagnostics( ideFile );
-            expect( diags.length ).toBe( 1 );
-            expect( diags[0].code ).toBe( 90001 );
-            expect( String( diags[0].messageText )).toContain( '12' );
+                const diags = plugin.getSemanticDiagnostics( ideFile );
+                expect( diags.length ).toBe( 1 );
+                expect( diags[0].code ).toBe( 90001 );
+                expect( String( diags[0].messageText )).toContain( '12' );
+            }
         });
     });
 });

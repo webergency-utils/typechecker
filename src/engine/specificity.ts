@@ -1,4 +1,20 @@
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    TypeFlags,
+    getCallSignatures,
+    getTypeArguments,
+    getTypeFlags,
+    getTypeId,
+    getUnionOrIntersectionTypes,
+    isArrayType,
+    isIntersectionType,
+    isNumberLiteralType,
+    isStringLiteralType,
+    isTupleType,
+    isUnionType
+}
+    from '../ts-compat.js';
 import
 {
     BUFFER_LIKE,
@@ -136,7 +152,7 @@ function getDeepSpecificityInternal(
         return 0;
     }
 
-    const typeId = ( type as any ).id;
+    const typeId = getTypeId( type );
     let cache: Map<number, SpecificityCacheEntry> | undefined;
     let cacheKey = 0;
 
@@ -207,7 +223,7 @@ function computeDeepSpecificityBody(
     state   : SpecificityWalkState
 ): number
 {
-    if( typeof type.isIntersection === 'function' && type.isIntersection())
+    if( isIntersectionType( type ))
     {
         const peeled = peelTaggedIntersection( type, checker );
         const constraintBonus = peeled
@@ -215,9 +231,9 @@ function computeDeepSpecificityBody(
             : 0;
         const baseType = peeled ? peeled.base : type;
 
-        if( typeof baseType.isIntersection === 'function' && baseType.isIntersection())
+        if( isIntersectionType( baseType ))
         {
-            const merged = tryMergeObjectTypes( baseType.types, checker );
+            const merged = tryMergeObjectTypes( getUnionOrIntersectionTypes( baseType ), checker );
 
             if( merged )
             {
@@ -243,17 +259,17 @@ function computeDeepSpecificityBody(
         }
     }
 
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if( flags & ts.TypeFlags.Boolean ){ return depth === 0 ? 10 : 0.1 }
+    if( flags & TypeFlags.Boolean ){ return depth === 0 ? 10 : 0.1 }
 
-    if( typeof type.isUnion === 'function' && type.isUnion())
+    if( isUnionType( type ))
     {
-        const activeArms = type.types.filter( t =>
+        const activeArms = getUnionOrIntersectionTypes( type ).filter( t =>
         {
-            const armFlags = typeof t.getFlags === 'function' ? t.getFlags() : 0;
+            const armFlags = getTypeFlags( t );
 
-            return ( armFlags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void )) === 0;
+            return ( armFlags & ( TypeFlags.Undefined | TypeFlags.Null | TypeFlags.Void )) === 0;
         });
 
         if( activeArms.length === 0 ){ return 0 }
@@ -265,9 +281,9 @@ function computeDeepSpecificityBody(
 
         const boolLitArms = activeArms.filter( t =>
         {
-            const armFlags = typeof t.getFlags === 'function' ? t.getFlags() : 0;
+            const armFlags = getTypeFlags( t );
 
-            return ( armFlags & ts.TypeFlags.BooleanLiteral ) !== 0;
+            return ( armFlags & TypeFlags.BooleanLiteral ) !== 0;
         });
 
         if( boolLitArms.length >= 2 && activeArms.length === boolLitArms.length ){ return depth === 0 ? 10 : 0.1 }
@@ -275,9 +291,9 @@ function computeDeepSpecificityBody(
         const scoredArms = boolLitArms.length >= 2
             ? activeArms.filter( t =>
             {
-                const armFlags = typeof t.getFlags === 'function' ? t.getFlags() : 0;
+                const armFlags = getTypeFlags( t );
 
-                return ( armFlags & ts.TypeFlags.BooleanLiteral ) === 0;
+                return ( armFlags & TypeFlags.BooleanLiteral ) === 0;
             })
             : activeArms;
 
@@ -298,56 +314,55 @@ function computeDeepSpecificityBody(
 
     if(
         flags & (
-            ts.TypeFlags.Any |
-            ts.TypeFlags.Unknown |
-            ts.TypeFlags.Null |
-            ts.TypeFlags.Undefined |
-            ts.TypeFlags.Void |
-            ts.TypeFlags.Never
+            TypeFlags.Any |
+            TypeFlags.Unknown |
+            TypeFlags.Null |
+            TypeFlags.Undefined |
+            TypeFlags.Void |
+            TypeFlags.Never
         )
     )
     {
         return 0;
     }
 
-    if( flags & ts.TypeFlags.NonPrimitive ){ return depth === 0 ? 5 : 0.05 }
+    if( flags & TypeFlags.NonPrimitive ){ return depth === 0 ? 5 : 0.05 }
 
     if(
-        ( typeof type.isStringLiteral === 'function' && type.isStringLiteral()) ||
-        ( typeof type.isNumberLiteral === 'function' && type.isNumberLiteral()) ||
+        isStringLiteralType( type ) ||
+        isNumberLiteralType( type ) ||
         ( flags & (
-            ts.TypeFlags.StringLiteral |
-            ts.TypeFlags.NumberLiteral |
-            ts.TypeFlags.BooleanLiteral |
-            ts.TypeFlags.BigIntLiteral
+            TypeFlags.StringLiteral |
+            TypeFlags.NumberLiteral |
+            TypeFlags.BooleanLiteral |
+            TypeFlags.BigIntLiteral
         )) !== 0
     )
     {
         return depth === 0 ? 25 : 0.8;
     }
 
-    if( flags & ts.TypeFlags.TemplateLiteral )
+    if( flags & TypeFlags.TemplateLiteral )
     {
         return depth === 0 ? 20 : 0.6;
     }
 
     if(
         flags & (
-            ts.TypeFlags.String |
-            ts.TypeFlags.Number |
-            ts.TypeFlags.Boolean |
-            ts.TypeFlags.BigInt |
-            ts.TypeFlags.ESSymbol
+            TypeFlags.String |
+            TypeFlags.Number |
+            TypeFlags.Boolean |
+            TypeFlags.BigInt |
+            TypeFlags.ESSymbol
         )
     )
     {
         return depth === 0 ? 10 : 0.1;
     }
 
-    if( typeof checker.isTupleType === 'function' && checker.isTupleType( type ))
+    if( typeof checker.isTupleType === 'function' && isTupleType( checker, type ))
     {
-        const typeArgs = ( type as ts.TupleTypeReference ).typeArguments ||
-            ( typeof checker.getTypeArguments === 'function' ? checker.getTypeArguments( type as ts.TypeReference ) : []);
+        const typeArgs = getTypeArguments( checker, type );
         let tupleScore = depth === 0 ? 50 : 0;
 
         for( const elem of typeArgs )
@@ -358,11 +373,9 @@ function computeDeepSpecificityBody(
         return tupleScore;
     }
 
-    if( typeof checker.isArrayType === 'function' && checker.isArrayType( type ))
+    if( typeof checker.isArrayType === 'function' && isArrayType( checker, type ))
     {
-        const typeArgs = typeof checker.getTypeArguments === 'function'
-            ? checker.getTypeArguments( type as ts.TypeReference )
-            : [];
+        const typeArgs = getTypeArguments( checker, type );
         const elemScore = typeArgs[0]
             ? getDeepSpecificityInternal( typeArgs[0], checker, visited, depth + 1, state )
             : 0;
@@ -374,9 +387,7 @@ function computeDeepSpecificityBody(
 
     if( symbolName === 'Set' || symbolName === 'ReadonlySet' )
     {
-        const typeArgs = typeof checker.getTypeArguments === 'function'
-            ? checker.getTypeArguments( type as ts.TypeReference )
-            : ( type as ts.TypeReference ).typeArguments || [];
+        const typeArgs = getTypeArguments( checker, type );
         const elemScore = typeArgs[0]
             ? getDeepSpecificityInternal( typeArgs[0], checker, visited, depth + 1, state )
             : 0;
@@ -386,9 +397,7 @@ function computeDeepSpecificityBody(
 
     if( symbolName === 'Map' || symbolName === 'ReadonlyMap' )
     {
-        const typeArgs = typeof checker.getTypeArguments === 'function'
-            ? checker.getTypeArguments( type as ts.TypeReference )
-            : ( type as ts.TypeReference ).typeArguments || [];
+        const typeArgs = getTypeArguments( checker, type );
         const keyScore = typeArgs[0]
             ? getDeepSpecificityInternal( typeArgs[0], checker, visited, depth + 1, state )
             : 0;
@@ -411,9 +420,9 @@ function computeDeepSpecificityBody(
         return depth === 0 ? 10 : 0.1;
     }
 
-    if( !( flags & ts.TypeFlags.Object )){ return 0 }
+    if( !( flags & TypeFlags.Object )){ return 0 }
 
-    if( typeof type.getCallSignatures === 'function' && type.getCallSignatures().length > 0 )
+    if( getCallSignatures( type ).length > 0 )
     {
         return 0;
     }
@@ -456,7 +465,7 @@ export function isFallbackUnionArm(
 ): boolean
 {
     let current = type;
-    const typeId = ( current as any ).id;
+    const typeId = getTypeId( current );
 
     if( typeof typeId === 'number' )
     {
@@ -467,32 +476,29 @@ export function isFallbackUnionArm(
 
     try
     {
-        if( typeof current.isIntersection === 'function' && current.isIntersection())
+        if( isIntersectionType( current ))
         {
-            if( tryMergeObjectTypes( current.types, checker )){ return false }
+            if( tryMergeObjectTypes( getUnionOrIntersectionTypes( current ), checker )){ return false }
 
             const peeled = peelTaggedIntersection( current, checker );
 
             if( peeled ){ current = peeled.base }
         }
 
-        const flags = typeof current.getFlags === 'function' ? current.getFlags() : 0;
+        const flags = getTypeFlags( current );
 
-        if( flags & ( ts.TypeFlags.NonPrimitive | ts.TypeFlags.Any | ts.TypeFlags.Unknown )){ return true }
+        if( flags & ( TypeFlags.NonPrimitive | TypeFlags.Any | TypeFlags.Unknown )){ return true }
 
-        if( typeof checker.isArrayType === 'function' && checker.isArrayType( current ))
+        if( typeof checker.isArrayType === 'function' && isArrayType( checker, current ))
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( current as ts.TypeReference )
-                : [];
+            const typeArgs = getTypeArguments( checker, current );
 
             return Boolean( typeArgs[0] && isFallbackUnionArm( typeArgs[0], checker, visited ));
         }
 
-        if( typeof checker.isTupleType === 'function' && checker.isTupleType( current ))
+        if( typeof checker.isTupleType === 'function' && isTupleType( checker, current ))
         {
-            const typeArgs = ( current as ts.TupleTypeReference ).typeArguments ||
-                ( typeof checker.getTypeArguments === 'function' ? checker.getTypeArguments( current as ts.TypeReference ) : []);
+            const typeArgs = getTypeArguments( checker, current );
 
             return typeArgs.length > 0 &&
                 typeArgs.some( elem => containsObjectCandidate( elem, checker, new Set())) &&
@@ -503,18 +509,14 @@ export function isFallbackUnionArm(
 
         if( symbolName === 'Set' || symbolName === 'ReadonlySet' )
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( current as ts.TypeReference )
-                : ( current as ts.TypeReference ).typeArguments || [];
+            const typeArgs = getTypeArguments( checker, current );
 
             return Boolean( typeArgs[0] && isFallbackUnionArm( typeArgs[0], checker, visited ));
         }
 
         if( symbolName === 'Map' || symbolName === 'ReadonlyMap' )
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( current as ts.TypeReference )
-                : ( current as ts.TypeReference ).typeArguments || [];
+            const typeArgs = getTypeArguments( checker, current );
 
             return Boolean( typeArgs[1] && isFallbackUnionArm( typeArgs[1], checker, visited ));
         }
@@ -545,7 +547,7 @@ function getCompetingCategory(
 ): CompetingCategory | undefined
 {
     let current = type;
-    const typeId = ( current as any ).id;
+    const typeId = getTypeId( current );
 
     if( typeof typeId === 'number' )
     {
@@ -556,18 +558,18 @@ function getCompetingCategory(
 
     try
     {
-        if( typeof current.isIntersection === 'function' && current.isIntersection())
+        if( isIntersectionType( current ))
         {
-            if( tryMergeObjectTypes( current.types, checker )){ return 'object' }
+            if( tryMergeObjectTypes( getUnionOrIntersectionTypes( current ), checker )){ return 'object' }
 
             const peeled = peelTaggedIntersection( current, checker );
 
             if( peeled ){ current = peeled.base }
         }
 
-        if( typeof current.isUnion === 'function' && current.isUnion())
+        if( isUnionType( current ))
         {
-            for( const sub of current.types )
+            for( const sub of getUnionOrIntersectionTypes( current ))
             {
                 const cat = getCompetingCategory( sub, checker, visited );
 
@@ -577,49 +579,42 @@ function getCompetingCategory(
             return undefined;
         }
 
-        const flags = typeof current.getFlags === 'function' ? current.getFlags() : 0;
+        const flags = getTypeFlags( current );
 
-        if( flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown )){ return 'wildcard' }
+        if( flags & ( TypeFlags.Any | TypeFlags.Unknown )){ return 'wildcard' }
 
-        if( flags & ts.TypeFlags.NonPrimitive ){ return 'object' }
+        if( flags & TypeFlags.NonPrimitive ){ return 'object' }
 
-        if( !( flags & ts.TypeFlags.Object )){ return undefined }
+        if( !( flags & TypeFlags.Object )){ return undefined }
 
-        if( typeof checker.isArrayType === 'function' && checker.isArrayType( current ))
+        if( typeof checker.isArrayType === 'function' && isArrayType( checker, current ))
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( current as ts.TypeReference )
-                : [];
+            const typeArgs = getTypeArguments( checker, current );
 
             return typeArgs[0] && containsObjectCandidate( typeArgs[0], checker, visited ) ? 'array' : undefined;
         }
 
-        if( typeof checker.isTupleType === 'function' && checker.isTupleType( current ))
+        if( typeof checker.isTupleType === 'function' && isTupleType( checker, current ))
         {
-            const typeArgs = ( current as ts.TupleTypeReference ).typeArguments ||
-                ( typeof checker.getTypeArguments === 'function' ? checker.getTypeArguments( current as ts.TypeReference ) : []);
+            const typeArgs = getTypeArguments( checker, current );
 
             return typeArgs.some( elem => containsObjectCandidate( elem, checker, visited )) ? 'tuple' : undefined;
         }
 
-        if( typeof current.getCallSignatures === 'function' && current.getCallSignatures().length > 0 ){ return undefined }
+        if( getCallSignatures( current ).length > 0 ){ return undefined }
 
         const symbolName = typeSymbolName( current );
 
         if( symbolName === 'Set' || symbolName === 'ReadonlySet' )
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( current as ts.TypeReference )
-                : ( current as ts.TypeReference ).typeArguments || [];
+            const typeArgs = getTypeArguments( checker, current );
 
             return typeArgs[0] && containsObjectCandidate( typeArgs[0], checker, visited ) ? 'set' : undefined;
         }
 
         if( symbolName === 'Map' || symbolName === 'ReadonlyMap' )
         {
-            const typeArgs = typeof checker.getTypeArguments === 'function'
-                ? checker.getTypeArguments( current as ts.TypeReference )
-                : ( current as ts.TypeReference ).typeArguments || [];
+            const typeArgs = getTypeArguments( checker, current );
             const hasKeyObj = Boolean( typeArgs[0] && containsObjectCandidate( typeArgs[0], checker, visited ));
             const hasValObj = Boolean( typeArgs[1] && containsObjectCandidate( typeArgs[1], checker, visited ));
 
@@ -696,7 +691,7 @@ export function hasCompetingObjectArms(
 
 function acceptsUndefinedOrWildcard( type: ts.Type, checker: ts.TypeChecker ): boolean
 {
-    if( typeof type.isIntersection === 'function' && type.isIntersection())
+    if( isIntersectionType( type ))
     {
         const peeled = peelTaggedIntersection( type, checker );
 
@@ -711,16 +706,16 @@ function acceptsUndefinedOrWildcard( type: ts.Type, checker: ts.TypeChecker ): b
         }
     }
 
-    const flags = typeof type.getFlags === 'function' ? type.getFlags() : 0;
+    const flags = getTypeFlags( type );
 
-    if( flags & ( ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Any | ts.TypeFlags.Unknown ))
+    if( flags & ( TypeFlags.Undefined | TypeFlags.Void | TypeFlags.Any | TypeFlags.Unknown ))
     {
         return true;
     }
 
-    if( typeof type.isUnion === 'function' && type.isUnion())
+    if( isUnionType( type ))
     {
-        return type.types.some( t => acceptsUndefinedOrWildcard( t, checker ));
+        return getUnionOrIntersectionTypes( type ).some( t => acceptsUndefinedOrWildcard( t, checker ));
     }
 
     return false;
@@ -744,13 +739,18 @@ export function tryExclusiveKeyUnion(
     {
         let current = arm;
 
-        if( typeof current.isIntersection === 'function' && current.isIntersection())
+        if( isIntersectionType( current ))
         {
             const peeled = peelTaggedIntersection( current, checker );
 
             if( peeled && peeled.constraints.length > 0 ){ return undefined }
 
-            const merged = tryMergeObjectTypes( peeled ? ( peeled.base.isIntersection() ? peeled.base.types : [ peeled.base ]) : current.types, checker );
+            const merged = tryMergeObjectTypes(
+                peeled
+                    ? ( isIntersectionType( peeled.base ) ? getUnionOrIntersectionTypes( peeled.base ) : [ peeled.base ])
+                    : getUnionOrIntersectionTypes( current ),
+                checker
+            );
 
             if( merged )
             {
@@ -771,15 +771,15 @@ export function tryExclusiveKeyUnion(
             else { return undefined }
         }
 
-        const flags = typeof current.getFlags === 'function' ? current.getFlags() : 0;
+        const flags = getTypeFlags( current );
 
-        if( !( flags & ts.TypeFlags.Object )){ return undefined }
+        if( !( flags & TypeFlags.Object )){ return undefined }
 
-        if( typeof checker.isArrayType === 'function' && checker.isArrayType( current )){ return undefined }
+        if( typeof checker.isArrayType === 'function' && isArrayType( checker, current )){ return undefined }
 
-        if( typeof checker.isTupleType === 'function' && checker.isTupleType( current )){ return undefined }
+        if( typeof checker.isTupleType === 'function' && isTupleType( checker, current )){ return undefined }
 
-        if( typeof current.getCallSignatures === 'function' && current.getCallSignatures().length > 0 ){ return undefined }
+        if( getCallSignatures( current ).length > 0 ){ return undefined }
 
         const ir = resolveTypeIr( current, checker );
         const symbolName = ir.symbolName;

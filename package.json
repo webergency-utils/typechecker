@@ -1,6 +1,6 @@
 {
   "name": "@webergency-utils/typechecker",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "type": "module",
   "sideEffects": false,
   "description": "TypeScript compiler plugin for runtime validation",
@@ -178,6 +178,16 @@
       "require": {
         "types": "./dist/transformer.d.cts",
         "default": "./dist/transformer.cjs"
+      }
+    },
+    "./ts-compat": {
+      "import": {
+        "types": "./dist/ts-compat.d.ts",
+        "default": "./dist/ts-compat.js"
+      },
+      "require": {
+        "types": "./dist/ts-compat.d.cts",
+        "default": "./dist/ts-compat.cjs"
       }
     },
     "./plugin": {

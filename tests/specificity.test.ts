@@ -1,10 +1,22 @@
 import { describe, it, expect } from 'vitest';
-import ts from 'typescript';
-import * as path from 'path';
-import { getCachedCompilerHost } from './helpers/compile.js';
+import type ts from 'typescript';
 import
 {
-    MAX_SPECIFICITY_DEPTH,
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    forEachChild,
+    getAnyType,
+    getDefaultSession,
+    getSymbolAtLocation,
+    getUnionOrIntersectionTypes,
+    isEnumDeclaration,
+    isInterfaceDeclaration,
+    isTypeAliasDeclaration
+}
+    from '../src/ts-compat.js';
+import * as path from 'path';
+import { MAX_SPECIFICITY_DEPTH,
     getDeepSpecificity,
     sortUnionArmsBySpecificity,
     isFallbackUnionArm,
@@ -13,11 +25,11 @@ import
 }
     from '../src/engine/specificity.js';
 
-const COMPILER_OPTIONS: ts.CompilerOptions =
+const COMPILER_OPTIONS: Record<string, any> =
 {
-    target           : ts.ScriptTarget.ES2022,
-    module           : ts.ModuleKind.NodeNext,
-    moduleResolution : ts.ModuleResolutionKind.NodeNext,
+    target           : ScriptTarget.ES2022,
+    module           : ModuleKind.NodeNext,
+    moduleResolution : ModuleResolutionKind.NodeNext,
     strict           : true,
     skipLibCheck     : true,
     types            : ['node']
@@ -27,21 +39,24 @@ function resolveTypesFromCode( code: string ): { checker : ts.TypeChecker, types
 {
     const fileName = path.resolve( './tests/__virtual_specificity__.ts' );
     const virtualFiles = new Map<string, string>([[ fileName, code ]]);
-    const host = getCachedCompilerHost( COMPILER_OPTIONS, virtualFiles );
-    const program = ts.createProgram([fileName], COMPILER_OPTIONS, host );
-    const checker = program.getTypeChecker();
-    const sourceFile = program.getSourceFile( fileName )!;
+    const compatProg = getDefaultSession().createProgram({
+        rootNames       : [fileName],
+        compilerOptions : COMPILER_OPTIONS,
+        files           : virtualFiles
+    });
+    const checker = compatProg.checker;
+    const sourceFile = compatProg.getSourceFile( fileName )!;
     const types: Record<string, ts.Type> = {};
 
-    ts.forEachChild( sourceFile, node =>
+    forEachChild( sourceFile, node =>
     {
         if(
-            ts.isTypeAliasDeclaration( node ) ||
-            ts.isInterfaceDeclaration( node ) ||
-            ts.isEnumDeclaration( node )
+            isTypeAliasDeclaration( node ) ||
+            isInterfaceDeclaration( node ) ||
+            isEnumDeclaration( node )
         )
         {
-            const sym = checker.getSymbolAtLocation( node.name );
+            const sym = getSymbolAtLocation( checker, node.name );
 
             if( sym )
             {
@@ -69,7 +84,7 @@ describe( 'Compile-Time Deep Specificity Scorer (U1)', () =>
         const scoreA = getDeepSpecificity( types.A, checker );
         const scoreB = getDeepSpecificity( types.B, checker );
         const scoreC = getDeepSpecificity( types.C, checker );
-        const sorted = sortUnionArmsBySpecificity(( types.Union as ts.UnionType ).types, checker );
+        const sorted = sortUnionArmsBySpecificity( getUnionOrIntersectionTypes( types.Union ), checker );
 
         // Assert
         expect( scoreC ).toBeGreaterThan( scoreA );
@@ -233,11 +248,11 @@ describe( 'Compile-Time Deep Specificity Scorer (U1)', () =>
         expect( isFallbackUnionArm( types.TaggedStructObj, checker )).toBe( false );
         expect( isFallbackUnionArm( types.MergedIntersection, checker )).toBe( false );
         expect( isFallbackUnionArm( types.A, checker )).toBe( false );
-        expect( hasCompetingObjectArms(( types.Competing as ts.UnionType ).types, checker )).toBe( true );
-        expect( hasCompetingObjectArms(( types.WithFallback as ts.UnionType ).types, checker )).toBe( true );
-        expect( hasCompetingObjectArms(( types.WithTaggedStruct as ts.UnionType ).types, checker )).toBe( true );
-        expect( hasCompetingObjectArms(( types.WithMerged as ts.UnionType ).types, checker )).toBe( true );
-        expect( hasCompetingObjectArms(( types.NonCompeting as ts.UnionType ).types, checker )).toBe( false );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.Competing ), checker )).toBe( true );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.WithFallback ), checker )).toBe( true );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.WithTaggedStruct ), checker )).toBe( true );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.WithMerged ), checker )).toBe( true );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.NonCompeting ), checker )).toBe( false );
     });
 
     it( 'scores intersections, constraint tags, tuples, and arrays including multi-object intersections with constraint tags', () =>
@@ -338,11 +353,11 @@ describe( 'Compile-Time Deep Specificity Scorer (U1)', () =>
         const sRegExp = getDeepSpecificity( types.RegExpType, checker );
         const sBuffer = getDeepSpecificity( types.BufferType, checker );
 
-        const sortedDate = sortUnionArmsBySpecificity(( types.UnionDate as ts.UnionType ).types, checker );
-        const sortedSet = sortUnionArmsBySpecificity(( types.UnionSet as ts.UnionType ).types, checker );
-        const sortedMap = sortUnionArmsBySpecificity(( types.UnionMap as ts.UnionType ).types, checker );
-        const sortedRegExp = sortUnionArmsBySpecificity(( types.UnionRegExp as ts.UnionType ).types, checker );
-        const sortedBuffer = sortUnionArmsBySpecificity(( types.UnionBuffer as ts.UnionType ).types, checker );
+        const sortedDate = sortUnionArmsBySpecificity( getUnionOrIntersectionTypes( types.UnionDate ), checker );
+        const sortedSet = sortUnionArmsBySpecificity( getUnionOrIntersectionTypes( types.UnionSet ), checker );
+        const sortedMap = sortUnionArmsBySpecificity( getUnionOrIntersectionTypes( types.UnionMap ), checker );
+        const sortedRegExp = sortUnionArmsBySpecificity( getUnionOrIntersectionTypes( types.UnionRegExp ), checker );
+        const sortedBuffer = sortUnionArmsBySpecificity( getUnionOrIntersectionTypes( types.UnionBuffer ), checker );
 
         // Assert
         expect( sBare ).toBe( 5 );
@@ -395,7 +410,7 @@ describe( 'Compile-Time Deep Specificity Scorer (U1)', () =>
         const sNullish = getDeepSpecificity( types.NullishUnion, checker );
         const sDeep = getDeepSpecificity( types.DeepChain, checker );
         const sAtMaxDepth = getDeepSpecificity( types.TieA, checker, new Set(), MAX_SPECIFICITY_DEPTH );
-        const tiedArms = ( types.TiedUnion as ts.UnionType ).types;
+        const tiedArms = getUnionOrIntersectionTypes( types.TiedUnion );
         const sortedTied = sortUnionArmsBySpecificity( tiedArms, checker );
         const sortedTiedReversed = sortUnionArmsBySpecificity([ ...tiedArms ].reverse(), checker );
 
@@ -466,18 +481,18 @@ describe( 'Compile-Time Deep Specificity Scorer (U1)', () =>
         ` );
 
         // Act & Assert
-        expect( hasCompetingObjectArms(( types.ArrUnion as ts.UnionType ).types, checker )).toBe( true );
-        expect( hasCompetingObjectArms(( types.ArrFallback as ts.UnionType ).types, checker )).toBe( true );
-        expect( hasCompetingObjectArms(( types.TupleUnion as ts.UnionType ).types, checker )).toBe( true );
-        expect( hasCompetingObjectArms(( types.SetUnion as ts.UnionType ).types, checker )).toBe( true );
-        expect( hasCompetingObjectArms(( types.MapUnion as ts.UnionType ).types, checker )).toBe( true );
-        expect( hasCompetingObjectArms([ ( types.ArrUnion as ts.UnionType ).types[0], checker.getAnyType() ], checker )).toBe( true );
-        expect( hasCompetingObjectArms([ checker.getAnyType(), ( types.ArrUnion as ts.UnionType ).types[0] ], checker )).toBe( true );
-        expect( hasCompetingObjectArms(( types.PrimArrUnion as ts.UnionType ).types, checker )).toBe( false );
-        expect( hasCompetingObjectArms(( types.MixedCatUnion as ts.UnionType ).types, checker )).toBe( false );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.ArrUnion ), checker )).toBe( true );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.ArrFallback ), checker )).toBe( true );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.TupleUnion ), checker )).toBe( true );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.SetUnion ), checker )).toBe( true );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.MapUnion ), checker )).toBe( true );
+        expect( hasCompetingObjectArms([ getUnionOrIntersectionTypes( types.ArrUnion )[0], getAnyType( checker ) ], checker )).toBe( true );
+        expect( hasCompetingObjectArms([ getAnyType( checker ), getUnionOrIntersectionTypes( types.ArrUnion )[0] ], checker )).toBe( true );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.PrimArrUnion ), checker )).toBe( false );
+        expect( hasCompetingObjectArms( getUnionOrIntersectionTypes( types.MixedCatUnion ), checker )).toBe( false );
 
-        expect( isFallbackUnionArm(( types.ArrFallback as ts.UnionType ).types[1], checker )).toBe( true );
-        expect( isFallbackUnionArm(( types.ArrFallback as ts.UnionType ).types[0], checker )).toBe( false );
+        expect( isFallbackUnionArm( getUnionOrIntersectionTypes( types.ArrFallback )[1], checker )).toBe( true );
+        expect( isFallbackUnionArm( getUnionOrIntersectionTypes( types.ArrFallback )[0], checker )).toBe( false );
         expect( isFallbackUnionArm( types.TupleFallback, checker )).toBe( true );
         expect( isFallbackUnionArm( types.SetFallback, checker )).toBe( true );
         expect( isFallbackUnionArm( types.MapFallback, checker )).toBe( true );
@@ -498,12 +513,12 @@ describe( 'Compile-Time Deep Specificity Scorer (U1)', () =>
         ` );
 
         // Act & Assert
-        expect( tryExclusiveKeyUnion(( types.Exclusive as ts.UnionType ).types, checker )).toEqual([ 'a', 'b', 'c' ]);
-        expect( tryExclusiveKeyUnion(( types.MergedInter as ts.UnionType ).types, checker )).toEqual([ 'a', 'b' ]);
-        expect( tryExclusiveKeyUnion(( types.OverlappingOpt as ts.UnionType ).types, checker )).toBeUndefined();
-        expect( tryExclusiveKeyUnion(( types.SubsetArms as ts.UnionType ).types, checker )).toBeUndefined();
-        expect( tryExclusiveKeyUnion(( types.WithUndefUnion as ts.UnionType ).types, checker )).toBeUndefined();
-        expect( tryExclusiveKeyUnion(( types.WithDefault as ts.UnionType ).types, checker )).toBeUndefined();
-        expect( tryExclusiveKeyUnion(( types.WithRecord as ts.UnionType ).types, checker )).toBeUndefined();
+        expect( tryExclusiveKeyUnion( getUnionOrIntersectionTypes( types.Exclusive ), checker )).toEqual([ 'a', 'b', 'c' ]);
+        expect( tryExclusiveKeyUnion( getUnionOrIntersectionTypes( types.MergedInter ), checker )).toEqual([ 'a', 'b' ]);
+        expect( tryExclusiveKeyUnion( getUnionOrIntersectionTypes( types.OverlappingOpt ), checker )).toBeUndefined();
+        expect( tryExclusiveKeyUnion( getUnionOrIntersectionTypes( types.SubsetArms ), checker )).toBeUndefined();
+        expect( tryExclusiveKeyUnion( getUnionOrIntersectionTypes( types.WithUndefUnion ), checker )).toBeUndefined();
+        expect( tryExclusiveKeyUnion( getUnionOrIntersectionTypes( types.WithDefault ), checker )).toBeUndefined();
+        expect( tryExclusiveKeyUnion( getUnionOrIntersectionTypes( types.WithRecord ), checker )).toBeUndefined();
     });
 });

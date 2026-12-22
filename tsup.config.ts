@@ -21,6 +21,7 @@ const RUNTIME_MODULES = new Set([
 
 const ROOT_MODULES = new Set([
     'transformer',
+    'ts-compat',
     'unplugin'
 ]);
 
@@ -29,6 +30,7 @@ export default defineConfig({
         'src/index.ts',
         'src/plugin.ts',
         'src/transformer.ts',
+        'src/ts-compat.ts',
         'src/unplugin.ts',
         'src/vite.ts',
         'src/rollup.ts',

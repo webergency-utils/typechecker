@@ -1,17 +1,25 @@
 import { describe, it, expect } from 'vitest';
-import ts from 'typescript';
+import type ts from 'typescript';
+import
+{
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    getDefaultSession,
+    isTs7
+}
+    from '../src/ts-compat.js';
 import * as fs from 'fs';
 import * as path from 'path';
-import transformer from '../src/transformer.js';
+import transformer, { collectStaticConstraintDiagnostics } from '../src/transformer.js';
 import { installStaticConstraintDiagnostics } from '../src/engine/staticAsserts.js';
 
-import { getCachedCompilerHost } from './helpers/compile.js';
 
 describe( 'Static Diagnostics Idempotency', () =>
 {
     let tempCounter = 0;
 
-    it( 'does not duplicate diagnostics when installStaticConstraintDiagnostics is called repeatedly', () =>
+    it.skipIf( isTs7 )( 'does not duplicate diagnostics when installStaticConstraintDiagnostics is called repeatedly', () =>
     {
         const tempFile = path.resolve( `./temp_static_idempotent_${process.pid}_${++tempCounter}.ts` );
         const sourceCode = `
@@ -23,15 +31,19 @@ describe( 'Static Diagnostics Idempotency', () =>
         virtualFiles.set( tempFile, sourceCode );
 
         const opts = {
-            target           : ts.ScriptTarget.ES2022,
-            module           : ts.ModuleKind.NodeNext,
-            moduleResolution : ts.ModuleResolutionKind.NodeNext,
+            target           : ScriptTarget.ES2022,
+            module           : ModuleKind.NodeNext,
+            moduleResolution : ModuleResolutionKind.NodeNext,
             skipLibCheck     : true,
             strict           : true
         };
 
-        const host = getCachedCompilerHost( opts, virtualFiles );
-        const program = ts.createProgram([tempFile], opts, host );
+        const compatProg = getDefaultSession().createProgram({
+            rootNames       : [tempFile],
+            compilerOptions : opts,
+            files           : virtualFiles
+        });
+        const program = compatProg.program;
 
         // Call first time
         const first = installStaticConstraintDiagnostics( program );
@@ -50,7 +62,7 @@ describe( 'Static Diagnostics Idempotency', () =>
         if( !sourceFile ){ throw new Error( 'Could not load source file' ) }
 
         const diags = program.getSemanticDiagnostics( sourceFile )
-            .filter( d => d.source === 'webergency-typechecker' );
+            .filter(( d: ts.Diagnostic ) => d.source === 'webergency-typechecker' );
 
         expect( diags.length ).toBe( 1 );
         expect( String( diags[0].messageText )).toContain( 'does not satisfy Maximum<10>' );
@@ -63,23 +75,23 @@ describe( 'Static Diagnostics Idempotency', () =>
         virtualFiles.set( tempFile, sourceCode );
 
         const opts = {
-            target           : ts.ScriptTarget.ES2022,
-            module           : ts.ModuleKind.NodeNext,
-            moduleResolution : ts.ModuleResolutionKind.NodeNext,
+            target           : ScriptTarget.ES2022,
+            module           : ModuleKind.NodeNext,
+            moduleResolution : ModuleResolutionKind.NodeNext,
             skipLibCheck     : true,
             strict           : true
         };
 
-        const host = getCachedCompilerHost( opts, virtualFiles );
-        const program = ts.createProgram([tempFile], opts, host );
-
-        transformer( program );
-
-        const sourceFile = program.getSourceFile( tempFile );
+        const compatProg = getDefaultSession().createProgram({
+            rootNames       : [tempFile],
+            compilerOptions : opts,
+            files           : virtualFiles
+        });
+        const sourceFile = compatProg.getSourceFile( tempFile );
 
         if( !sourceFile ){ throw new Error( 'Could not load source file' ) }
 
-        const diags = program.getSemanticDiagnostics( sourceFile )
+        const diags = collectStaticConstraintDiagnostics( sourceFile, compatProg.checker )
             .filter( d => d.source === 'webergency-typechecker' );
 
         return { diags, sourceFile };
