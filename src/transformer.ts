@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import { buildValidator, generateHash, buildJsonSchema, objectToAst } from './engine/resolver.js';
 export { buildValidator, generateHash, buildJsonSchema } from './engine/resolver.js';
-import { DOMAIN_SENTINELS, hoistEmitLocals, resolveEmitNames } from './engine/hoister.js';
+import { DOMAIN_SENTINELS, hoistEmitLocals } from './engine/hoister.js';
 import { createCustomFunctionScope, type ICustomFunctionScope } from './engine/customFns.js';
 import {
     installStaticConstraintDiagnostics,
@@ -915,7 +915,6 @@ export default function transformer( program: ts.Program, config?: TransformerCo
     {
         return ( sourceFile: ts.SourceFile ) =>
         {
-            const emitNames = resolveEmitNames( sourceFile );
             const customFns = createCustomFunctionScope( sourceFile, checker );
             const validatorCache = new Map<string, ts.Expression>();
             const guardCache = new Map<string, ts.Expression>();
@@ -1378,7 +1377,6 @@ export default function transformer( program: ts.Program, config?: TransformerCo
                 transformedFile,
                 validatorCache,
                 schemasCache,
-                emitNames,
                 customFns.imports,
                 serializerCache,
                 parserCache,

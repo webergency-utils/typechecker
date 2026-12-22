@@ -39,7 +39,6 @@ import
 }
     from './specificity.js';
 
-export type SerializationMode = ValidationMode;
 export type SerializeFormat = 'json' | 'query';
 
 export interface SerializerGeneratorOptions

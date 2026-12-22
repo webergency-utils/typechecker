@@ -1745,38 +1745,6 @@ export function peelTaggedIntersection(
     return { base, constraints : mergeTagConstraints( constraints ), hasTags : constraints.length > 0 };
 }
 
-/** Resolve the effective type for walking: peel brands/tags to base when present. */
-export function resolveWalkType( type: ts.Type, checker: ts.TypeChecker ): { type : ts.Type, constraints : ParsedConstraint[] }
-{
-    if( typeof type.isIntersection === 'function' && type.isIntersection())
-    {
-        const peeled = peelTaggedIntersection( type, checker );
-
-        if( peeled )
-        {
-            const merged = tryMergeObjectTypes(
-                type.types.filter( t => !isConstraintOnlyType( t, checker ) && !isBrandOnlyType( t, checker )),
-                checker,
-                type
-            );
-
-            if( merged && !peeled.hasTags )
-            {
-                // Caller should use merged props — return original for object merge path
-                return { type, constraints : peeled.constraints };
-            }
-
-            return { type : peeled.base, constraints : peeled.constraints };
-        }
-
-        const merged = tryMergeObjectTypes( type.types, checker, type );
-
-        if( merged ){ return { type, constraints : [] } }
-    }
-
-    return { type, constraints : [] };
-}
-
 export function isValidMapKeyType( type: ts.Type, checker: ts.TypeChecker ): boolean
 {
     let walk = type;

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-22
+
+### Changed
+- Removed unused internal compiler code with no public API changes:
+  - Removed obsolete `resolveEmitNames()` / `IEmitNames` pass, unused `_emitNames` parameter in `hoistEmitLocals()`, unused `NamedImportRegistry.hasImports()`, and discarded `typeRefs` tracking in `collectStatementIdentifierRefs()` / `pruneRootImportDeclaration()` (`hoister.ts`, `transformer.ts`).
+  - Removed unused internal `resolveWalkType()` helper (`type-helpers.ts`), duplicate internal `SerializationMode` alias (`serializer-generator.ts`), and unused `mergeConstraintsWithJsDoc` import (`resolver.ts`).
+
 ## [0.12.1] - 2026-12-11
 
 ### Changed

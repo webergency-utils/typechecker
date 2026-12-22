@@ -163,24 +163,6 @@ const SHARED_RUNTIME_TARGETS: Record<string, RuntimeImportTarget> =
     setSafeProp             : { mod : MOD_CLONE, name : 'setSafeProp' }
 };
 
-/** Identifiers the transformer and hoister emit into a file, resolved against names the file already binds. */
-export interface IEmitNames
-{
-    runtimeNs      : string
-    validatorsName : string
-}
-
-/**
- * Resolves fallback namespace names against existing bindings in `sourceFile`.
- */
-export function resolveEmitNames( sourceFile: ts.SourceFile ): IEmitNames
-{
-    return {
-        runtimeNs      : uniqueName( RUNTIME_NS, collectAllBindingNames( sourceFile )),
-        validatorsName : uniqueName( VALIDATORS_NAME, collectBindingNames( sourceFile.statements ))
-    };
-}
-
 class NamedImportRegistry
 {
     readonly #taken : Set<string>;
@@ -210,11 +192,6 @@ class NamedImportRegistry
         modMap.set( exportedName, local );
 
         return local;
-    }
-
-    public hasImports(): boolean
-    {
-        return this.#byModule.size > 0;
     }
 
     public buildImportDeclarations( cjsCompat: boolean = false ): { imports : ts.Statement[], locals : ts.Statement[] }
@@ -314,7 +291,6 @@ export function hoistEmitLocals(
     sourceFile         : ts.SourceFile,
     cache              : Map<string, ts.Expression>,
     schemasMap?        : Map<string, ts.Expression>,
-    _emitNames?        : IEmitNames,
     customImports?     : readonly ICustomFunctionImport[],
     serializerCache?   : Map<string, ts.Expression>,
     parserCache?       : Map<string, ts.Expression>,
@@ -493,7 +469,7 @@ export function hoistEmitLocals(
 
     if( rootImportsToPrune && rootImportsToPrune.size > 0 )
     {
-        const { valueRefs, typeRefs } = collectStatementIdentifierRefs([ ...localStatements, ...rest ]);
+        const valueRefs = collectStatementIdentifierRefs([ ...localStatements, ...rest ]);
 
         for( const decl of rawExistingImports )
         {
@@ -503,7 +479,7 @@ export function hoistEmitLocals(
                 continue;
             }
 
-            const pruned = pruneRootImportDeclaration( decl, valueRefs, typeRefs );
+            const pruned = pruneRootImportDeclaration( decl, valueRefs );
 
             if( pruned ){ existingImports.push( pruned ) }
         }
@@ -655,10 +631,9 @@ function collectUsedSentinels( sourceFile: ts.SourceFile ): Set<RuntimeDomain>
 
 function collectStatementIdentifierRefs(
     statements: readonly ts.Statement[]
-): { valueRefs : Set<string>, typeRefs : Set<string> }
+): Set<string>
 {
     const valueRefs = new Set<string>();
-    const typeRefs = new Set<string>();
 
     const visit = ( node: ts.Node, inType: boolean ) =>
     {
@@ -680,10 +655,11 @@ function collectStatementIdentifierRefs(
             {
                 for( const el of node.exportClause.elements )
                 {
-                    const localName = ( el.propertyName ?? el.name ).text;
-
-                    if( node.isTypeOnly || el.isTypeOnly ){ typeRefs.add( localName ) }
-                    else { valueRefs.add( localName ) }
+                    if( !node.isTypeOnly && !el.isTypeOnly )
+                    {
+                        const localName = ( el.propertyName ?? el.name ).text;
+                        valueRefs.add( localName );
+                    }
                 }
             }
 
@@ -802,8 +778,7 @@ function collectStatementIdentifierRefs(
 
         if( ts.isIdentifier( node ))
         {
-            if( inType ){ typeRefs.add( node.text ) }
-            else { valueRefs.add( node.text ) }
+            if( !inType ){ valueRefs.add( node.text ) }
 
             return;
         }
@@ -816,14 +791,13 @@ function collectStatementIdentifierRefs(
         visit( stmt, false );
     }
 
-    return { valueRefs, typeRefs };
+    return valueRefs;
 }
 
 
 function pruneRootImportDeclaration(
     decl      : ts.ImportDeclaration,
-    valueRefs : Set<string>,
-    _typeRefs : Set<string>
+    valueRefs : Set<string>
 ): ts.ImportDeclaration | undefined
 {
     const clause = decl.importClause;

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import ts from 'typescript';
-import { hoistEmitLocals, resolveEmitNames } from '../src/engine/hoister.js';
+import { hoistEmitLocals } from '../src/engine/hoister.js';
 
 function printSource( file: ts.SourceFile ): string
 {
@@ -122,11 +122,9 @@ describe( 'hoister', () =>
         ]);
 
         // Act
-        const names = resolveEmitNames( source );
-        const printed = printSource( hoistEmitLocals( source, cache, undefined, names ));
+        const printed = printSource( hoistEmitLocals( source, cache ));
 
         // Assert
-        expect( names.validatorsName ).toBe( 'validators_1' );
         expect( printed ).toContain( 'import { vArray as __tc_vArray_1, vString as __tc_vString } from "@webergency-utils/typechecker/runtime/validators"' );
         expect( printed ).toContain( '__tc_vArray_1(v, path, ctx, __tc_vString)' );
         expect( printed ).not.toContain( 'const validators' );
@@ -144,11 +142,9 @@ describe( 'hoister', () =>
         ]);
 
         // Act
-        const names = resolveEmitNames( source );
-        const printed = printSource( hoistEmitLocals( source, cache, undefined, names ));
+        const printed = printSource( hoistEmitLocals( source, cache ));
 
         // Assert
-        expect( names.runtimeNs ).toBe( '__tcRuntime' );
         expect( printed ).toContain( 'import { vString as __tc_vString } from "@webergency-utils/typechecker/runtime/validators"' );
         expect( printed ).toContain( 'const __val_aliased = __tc_vString;' );
         expect( printed ).not.toContain( 'const validators =' );
@@ -166,11 +162,9 @@ describe( 'hoister', () =>
         ]);
 
         // Act
-        const names = resolveEmitNames( source );
-        const printed = printSource( hoistEmitLocals( source, cache, undefined, names ));
+        const printed = printSource( hoistEmitLocals( source, cache ));
 
         // Assert
-        expect( names.validatorsName ).toBe( 'validators_1' );
         expect( printed ).toContain( 'import { vString as __tc_vString } from "@webergency-utils/typechecker/runtime/validators"' );
         expect( printed ).toContain( 'const __val_global = __tc_vString;' );
     });
@@ -187,7 +181,7 @@ describe( 'hoister', () =>
             ['p1', exprFrom( '( input ) => __tcRuntime.coerceNumber( input, "" )' )]
         ]);
 
-        const printed = printSource( hoistEmitLocals( source, new Map(), undefined, undefined, undefined, serializers, parsers ));
+        const printed = printSource( hoistEmitLocals( source, new Map(), undefined, undefined, serializers, parsers ));
 
         expect( printed ).toContain( 'import { serializeString as __tc_serializeString } from "@webergency-utils/typechecker/runtime/serialize"' );
         expect( printed ).toContain( 'import { coerceNumber as __tc_coerceNumber } from "@webergency-utils/typechecker/runtime/parse"' );
@@ -207,10 +201,8 @@ describe( 'hoister', () =>
         const serializers = new Map<string, ts.Expression>([
             ['s1', exprFrom( '( input ) => __tcRuntime.serializeString( input, "" )' )]
         ]);
-        const names = resolveEmitNames( source );
-        const printed = printSource( hoistEmitLocals( source, new Map(), undefined, names, undefined, serializers ));
+        const printed = printSource( hoistEmitLocals( source, new Map(), undefined, undefined, serializers ));
 
-        expect( names.runtimeNs ).toBe( '__tcRuntime_1' );
         expect( printed ).toContain( 'import { serializeString as __tc_serializeString_1 } from "@webergency-utils/typechecker/runtime/serialize"' );
         expect( printed ).toContain( '__tc_serializeString_1(' );
     });
@@ -229,7 +221,7 @@ describe( 'hoister', () =>
             ['dup', exprFrom( '( input ) => __tcRuntime.coerceNumber( input, "" )' )]
         ]);
 
-        const printed = printSource( hoistEmitLocals( source, new Map(), undefined, undefined, undefined, serializers, parsers ));
+        const printed = printSource( hoistEmitLocals( source, new Map(), undefined, undefined, serializers, parsers ));
 
         expect( printed.match( /const __ser_dup =/g )?.length ).toBe( 1 );
         expect( printed.match( /const __parse_dup =/g )?.length ).toBe( 1 );
@@ -299,74 +291,5 @@ describe( 'hoister', () =>
         expect( serQueryFnIdx ).toBeGreaterThan( 0 );
         expect( serQuerySetIdx ).toBeGreaterThan( 0 );
         expect( serQuerySetIdx ).toBeLessThan( serQueryFnIdx );
-    });
-});
-
-describe( 'resolveEmitNames', () =>
-{
-    it( 'should avoid names bound by functions classes enums and imports', () =>
-    {
-        // Arrange
-        const source = sourceFrom( `
-            import __tcRuntime from './other.js';
-            function validators() { return 1; }
-            class validators_1 {}
-            enum validators_2 { A }
-        ` );
-
-        // Act
-        const names = resolveEmitNames( source );
-
-        // Assert
-        expect( names.runtimeNs ).toBe( '__tcRuntime_1' );
-        expect( names.validatorsName ).toBe( 'validators_3' );
-    });
-
-    it( 'should avoid a namespace name bound only inside a nested scope', () =>
-    {
-        // Arrange
-        const source = sourceFrom( `
-            export function f( __tcRuntime_1: any )
-            {
-                const __tcRuntime = { fake: true };
-
-                return [__tcRuntime, __tcRuntime_1];
-            }
-        ` );
-
-        // Act
-        const names = resolveEmitNames( source );
-
-        // Assert
-        expect( names.runtimeNs ).toBe( '__tcRuntime_2' );
-        expect( names.validatorsName ).toBe( 'validators' );
-    });
-
-    it( 'should avoid names bound by destructuring patterns', () =>
-    {
-        // Arrange
-        const source = sourceFrom( 'const { validators, ...rest } = deps; const [, __tcRuntime] = pair;' );
-
-        // Act
-        const names = resolveEmitNames( source );
-
-        // Assert
-        expect( names.validatorsName ).toBe( 'validators_1' );
-        expect( names.runtimeNs ).toBe( '__tcRuntime_1' );
-    });
-
-    it( 'should keep default names when nothing collides', () =>
-    {
-        // Arrange
-        const source = sourceFrom( 'export const value = 1;' );
-
-        // Act
-        const names = resolveEmitNames( source );
-
-        // Assert
-        expect( names ).toEqual({
-            runtimeNs      : '__tcRuntime',
-            validatorsName : 'validators'
-        });
     });
 });

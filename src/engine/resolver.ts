@@ -57,7 +57,6 @@ import {
     isIgnoredPropertySymbol,
     isNativeEnumType,
     isTagKey,
-    mergeConstraintsWithJsDoc,
     minifyTypeString,
     peelTaggedIntersection,
     resolveAmbientBuiltinName,
