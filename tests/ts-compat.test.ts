@@ -737,7 +737,7 @@ describe( 'ts-compat program, checker, JSDoc, synthetic types & emitTransformed'
 
                 const cfgPath = path.join( tmpDir, 'tsconfig.json' );
                 fs.writeFileSync( cfgPath, JSON.stringify({ compilerOptions : { target : 'ES2022', strict : true } }), 'utf8' );
-                expect( session.findConfigFile( tmpDir )).toBe( cfgPath );
+                expect( path.resolve( session.findConfigFile( tmpDir )! )).toBe( path.resolve( cfgPath ));
                 const readCfg = session.readConfigFile( cfgPath );
                 expect( readCfg.config ).toBeTruthy();
                 const parsedCfg = session.parseJsonConfigFileContent( readCfg.config, cfgPath, { noEmit : true });
