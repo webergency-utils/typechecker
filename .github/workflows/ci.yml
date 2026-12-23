@@ -84,16 +84,15 @@ jobs:
 
       - name: Install TypeScript ${{ matrix.typescript-version }}
         run: |
-          rm -rf /tmp/ts-swap
-          mkdir -p /tmp/ts-swap
-          npm install --prefix /tmp/ts-swap --no-save "typescript@${{ matrix.typescript-version }}"
+          TS_DIR=".github/ci-ts/ts${{ matrix.typescript-version }}"
+          npm ci --prefix "$TS_DIR" --ignore-scripts
           rm -rf node_modules/typescript node_modules/@typescript/typescript-*
-          cp -R /tmp/ts-swap/node_modules/typescript node_modules/typescript
-          if [ -d /tmp/ts-swap/node_modules/@typescript ]; then
+          cp -R "$TS_DIR/node_modules/typescript" node_modules/typescript
+          if [ -d "$TS_DIR/node_modules/@typescript" ]; then
             mkdir -p node_modules/@typescript
-            cp -R /tmp/ts-swap/node_modules/@typescript/. node_modules/@typescript/
+            cp -R "$TS_DIR/node_modules/@typescript/." node_modules/@typescript/
           fi
-          rm -rf /tmp/ts-swap
+          rm -rf "$TS_DIR/node_modules"
           node -p "'Installed TypeScript ' + require('./node_modules/typescript/package.json').version"
 
       - name: Build package

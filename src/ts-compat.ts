@@ -819,7 +819,10 @@ export const getImpliedNodeFormat = ( sourceFile: any ): number | undefined =>
     return sourceFile.impliedNodeFormat;
 };
 
-const LIB_FILE_RE = /(?:^|[\\/])(?:@typescript[\\/])?typescript(?:-\w+)*\d*[\\/]lib[\\/]lib\.[^\\/]*\.d\.ts$/;
+const isTypeScriptPackageSegment = ( segment: string ): boolean =>
+{
+    return segment === 'typescript' || /^typescript(?:\d+|-[a-z0-9_-]+)$/.test( segment );
+};
 
 export const isDefaultLibFile = ( sourceFile: any, program?: any ): boolean =>
 {
@@ -832,11 +835,28 @@ export const isDefaultLibFile = ( sourceFile: any, program?: any ): boolean =>
 
     if( hasNoDefaultLib( sourceFile )){ return true }
 
-    const fileName = String( sourceFile.fileName ?? '' ).replace( /\\/g, '/' );
+    const fileName = String( sourceFile.fileName ?? '' ).replace( /\\/g, '/' ).toLowerCase();
+    const segments = fileName.split( '/' );
 
-    return /\/(?:@typescript\/)?typescript(?:-\w+)*\d*\/lib\//.test( fileName )
-        || /\/lib\/lib\.(?:[^/]+\.)?d\.ts$/i.test( fileName )
-        || LIB_FILE_RE.test( fileName );
+    for( let i = 1; i < segments.length - 1; i++ )
+    {
+        if( segments[i] === 'lib' && isTypeScriptPackageSegment( segments[i - 1]))
+        {
+            return true;
+        }
+    }
+
+    if( segments.length >= 2 && segments[segments.length - 2] === 'lib' )
+    {
+        const last = segments[segments.length - 1];
+
+        if( last.endsWith( '.d.ts' ) && ( last === 'lib.d.ts' || last.startsWith( 'lib.' )))
+        {
+            return true;
+        }
+    }
+
+    return false;
 };
 
 export const getSourceFileOfNode = ( node: any ): any =>

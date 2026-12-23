@@ -1052,4 +1052,21 @@ describe( 'ts-compat program, checker, JSDoc, synthetic types & emitTransformed'
             fs.rmSync( tmpDir, { recursive : true, force : true });
         }
     });
+
+    it( 'classifies default lib paths in linear time without polynomial backtracking', () =>
+    {
+        expect( isDefaultLibFile({ fileName : '/node_modules/typescript/lib/lib.es2022.d.ts' })).toBe( true );
+        expect( isDefaultLibFile({ fileName : '/node_modules/@typescript/typescript6/lib/lib.dom.d.ts' })).toBe( true );
+        expect( isDefaultLibFile({ fileName : '/node_modules/@typescript/old/lib/lib.dom.d.ts' })).toBe( true );
+        expect( isDefaultLibFile({ fileName : 'typescript/lib/lib.es5.d.ts' })).toBe( true );
+        expect( isDefaultLibFile({ fileName : 'C:\\proj\\node_modules\\typescript\\lib\\lib.esnext.d.ts' })).toBe( true );
+        expect( isDefaultLibFile({ fileName : '/proj/src/lib/custom.ts' })).toBe( false );
+        expect( isDefaultLibFile({ fileName : '/proj/src/typescript-helper/index.ts' })).toBe( false );
+
+        // Regression test for CodeQL js/polynomial-redos alerts #238 & #239
+        const start = performance.now();
+        expect( isDefaultLibFile({ fileName : 'typescript' + '00'.repeat( 25_000 ) })).toBe( false );
+        expect( isDefaultLibFile({ fileName : '/typescript' + '00'.repeat( 25_000 ) })).toBe( false );
+        expect( performance.now() - start ).toBeLessThan( 100 );
+    });
 });
