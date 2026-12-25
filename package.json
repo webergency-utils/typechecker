@@ -1,6 +1,6 @@
 {
   "name": "@webergency-utils/typechecker",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "type": "module",
   "sideEffects": false,
   "description": "TypeScript compiler plugin for runtime validation",
@@ -324,7 +324,7 @@
     "esbuild": "^0.28.1",
     "eslint": "^10.4.1",
     "tsup": "^9.0.0",
-    "typescript": "~5.7.0",
+    "typescript": "^6.0.3",
     "typescript-eslint": "^8.60.0",
     "vitest": "^5.0.0"
   },

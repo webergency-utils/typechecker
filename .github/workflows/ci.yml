@@ -41,8 +41,9 @@ jobs:
       - name: Run typecheck
         run: npm run typecheck
 
-      - name: Run typecheck (TypeScript 6)
-        run: npx tsc6 -p tsconfig.typecheck.json --noEmit
+      - name: Run typecheck (TypeScript 5.x)
+        if: matrix.node-version == 22
+        run: npx --yes --package=typescript@5.9 tsc -p tsconfig.typecheck.json --noEmit
 
       - name: Run tests
         if: matrix.node-version != 22

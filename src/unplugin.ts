@@ -1,7 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import type ts from 'typescript';
 import
 {
     ModuleKind,
@@ -53,11 +52,21 @@ export interface BundlerTransformerController
     dispose?      : () => void
 }
 
+export interface StaticDiagnostic
+{
+    code        : number
+    category?   : number
+    file?       : any
+    start?      : number
+    length?     : number
+    messageText : any
+}
+
 export class TypecheckerDiagnosticError extends Error
 {
-    public readonly diagnostics : ts.Diagnostic[];
+    public readonly diagnostics : StaticDiagnostic[];
 
-    constructor( diagnostics: ts.Diagnostic[])
+    constructor( diagnostics: StaticDiagnostic[])
     {
         super( diagnostics.map( formatStaticDiagnostic ).join( '\n' ));
         this.name = 'TypecheckerDiagnosticError';
@@ -65,7 +74,7 @@ export class TypecheckerDiagnosticError extends Error
     }
 }
 
-export function formatStaticDiagnostic( d: ts.Diagnostic ): string
+export function formatStaticDiagnostic( d: StaticDiagnostic ): string
 {
     const message = getDefaultSession().flattenDiagnosticMessageText( d.messageText, '\n' );
 
@@ -79,7 +88,7 @@ export function formatStaticDiagnostic( d: ts.Diagnostic ): string
     return `error TS${d.code}: ${message}`;
 }
 
-function toEsbuildError( d: ts.Diagnostic )
+function toEsbuildError( d: StaticDiagnostic )
 {
     const text = `[TS${d.code}] ${getDefaultSession().flattenDiagnosticMessageText( d.messageText, '\n' )}`;
 
@@ -642,7 +651,7 @@ function resolveProjectReferenceConfigPath( refPath: string ): string | undefine
 
 function collectReferencedProjectFiles(
     session    : ReturnType<typeof createCompatSession>,
-    references : readonly ts.ProjectReference[],
+    references : readonly { path : string }[],
     fileNames  : Set<string>,
     mergedOpts : Record<string, any>,
     visited    : Set<string>
@@ -835,7 +844,7 @@ export function createBundlerTransformer(
         if( !rootSf ){ return collectAllProgramWatchFiles( prog ) }
 
         const visited = new Set<string>();
-        const queue: ts.SourceFile[] = [rootSf];
+        const queue: any[] = [rootSf];
         visited.add( path.resolve( rootSf.fileName ).replace( /\\/g, '/' ));
 
         while( queue.length > 0 )
@@ -936,7 +945,7 @@ export function createBundlerTransformer(
 
         const runTransform = transformer( cachedProgram.program, { skipDiagnostics : true })();
         const transformResult = session.transformNodes([sourceFile], runTransform );
-        const transformedSf = transformResult.transformed[0] as ts.SourceFile;
+        const transformedSf = transformResult.transformed[0];
         transformResult.dispose();
 
         if( transformedSf === sourceFile ){ return null }
